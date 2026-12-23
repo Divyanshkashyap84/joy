@@ -3,7 +3,6 @@ package com.aistudio.aihotelos.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +55,7 @@ import com.aistudio.aihotelos.ui.theme.StatusCoralBg
 import com.aistudio.aihotelos.ui.theme.StatusCoralText
 import com.aistudio.aihotelos.ui.theme.StatusEmeraldBg
 import com.aistudio.aihotelos.ui.theme.StatusEmeraldText
+import com.aistudio.aihotelos.ui.theme.LocalIsDarkTheme
 import com.aistudio.aihotelos.ui.theme.StatusSlateBg
 import com.aistudio.aihotelos.ui.theme.StatusSlateText
 import kotlin.math.abs
@@ -135,7 +135,7 @@ fun StatusPill(
     icon: ImageVector? = null,
     modifier: Modifier = Modifier
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     val (bg, fg) = when (tone) {
         PillTone.EMERALD -> if (dark) DarkStatusEmeraldBg to DarkStatusEmeraldText else StatusEmeraldBg to StatusEmeraldText
         PillTone.AMBER -> if (dark) DarkStatusAmberBg to DarkStatusAmberText else StatusAmberBg to StatusAmberText
@@ -439,9 +439,70 @@ fun EmptyStateCard(
 }
 
 fun roomStatusTone(status: String): PillTone = when (status.lowercase()) {
-    "available", "inspected", "clean", "paid", "served", "resolved", "checked_out" -> PillTone.EMERALD
-    "occupied", "checked_in", "confirmed", "preparing", "in_progress", "in progress" -> PillTone.GOLD
-    "cleaning", "dirty", "pending", "new", "open", "high", "moderate" -> PillTone.AMBER
-    "maintenance", "out_of_service", "cancelled", "urgent", "extreme", "critical" -> PillTone.CORAL
+    "available", "inspected", "clean", "paid", "served", "resolved", "checked_out", "approved" -> PillTone.EMERALD
+    "occupied", "checked_in", "confirmed", "preparing", "in_progress", "in progress", "ready" -> PillTone.GOLD
+    "cleaning", "dirty", "pending", "new", "open", "high", "moderate", "refunded" -> PillTone.AMBER
+    "maintenance", "out_of_service", "cancelled", "urgent", "extreme", "critical", "dismissed" -> PillTone.CORAL
     else -> PillTone.NEUTRAL
+}
+
+@Composable
+fun RoomInventoryBar(
+    available: Int,
+    occupied: Int,
+    cleaning: Int,
+    maintenance: Int,
+    modifier: Modifier = Modifier
+) {
+    val total = (available + occupied + cleaning + maintenance).coerceAtLeast(1)
+    val dark = LocalIsDarkTheme.current
+    val availColor = if (dark) Color(0xFF4CA888) else Color(0xFF1F6E57)
+    val occColor = if (dark) Color(0xFFE2C996) else Color(0xFFBE9648)
+    val cleanColor = if (dark) Color(0xFFD69F4E) else Color(0xFFC98B2E)
+    val maintColor = if (dark) Color(0xFFD97264) else Color(0xFFB54534)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(999.dp)),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (occupied > 0) Box(
+                Modifier.weight(occupied.toFloat() / total).height(10.dp).background(occColor, RoundedCornerShape(999.dp))
+            )
+            if (available > 0) Box(
+                Modifier.weight(available.toFloat() / total).height(10.dp).background(availColor, RoundedCornerShape(999.dp))
+            )
+            if (cleaning > 0) Box(
+                Modifier.weight(cleaning.toFloat() / total).height(10.dp).background(cleanColor, RoundedCornerShape(999.dp))
+            )
+            if (maintenance > 0) Box(
+                Modifier.weight(maintenance.toFloat() / total).height(10.dp).background(maintColor, RoundedCornerShape(999.dp))
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            InventoryLegendDot("Occupied", occupied, occColor)
+            InventoryLegendDot("Open", available, availColor)
+            InventoryLegendDot("Cleaning", cleaning, cleanColor)
+            InventoryLegendDot("Maint", maintenance, maintColor)
+        }
+    }
+}
+
+@Composable
+private fun InventoryLegendDot(label: String, count: Int, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(modifier = Modifier.size(8.dp).background(color, CircleShape))
+        Text(
+            text = "$label ($count)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }

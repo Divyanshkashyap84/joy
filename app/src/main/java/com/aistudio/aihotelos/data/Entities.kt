@@ -3,14 +3,28 @@ package com.aistudio.aihotelos.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-enum class StaffRole(val displayLabel: String, val rank: Int, val permissionsSummary: String) {
-    HOTEL_OWNER("Hotel Owner", 7, "Full property, GST, branding, revenue & operations"),
-    GENERAL_MANAGER("General Manager", 6, "All operations, AI Manager, revenue & staff"),
-    RECEPTIONIST("Receptionist", 4, "Reservations, check-in/out, guests & concierge"),
-    ACCOUNTANT("Accountant", 4, "Invoices, GST slabs, folios & reports"),
-    HOUSEKEEPING("Housekeeping", 2, "Rooms status, cleaning tasks & checklists"),
-    RESTAURANT_STAFF("Restaurant & KDS", 2, "In-room dining menu & kitchen queue"),
-    MAINTENANCE("Maintenance", 1, "Maintenance tickets & asset health")
+enum class StaffRole(
+    val displayLabel: String,
+    val rank: Int,
+    val accessLevel: String,
+    val directoryEmail: String,
+    val permissionsSummary: String
+) {
+    SUPER_ADMIN("Super Admin", 8, "super_admin", "admin@dscyber.in", "Platform & multi-property admin, security, users & full controls"),
+    HOTEL_OWNER("Hotel Owner", 7, "hotel_owner", "owner@dscyber.in", "Full property, GST, branding, revenue & operations"),
+    GENERAL_MANAGER("General Manager", 6, "general_manager", "manager@dscyber.in", "All operations, AI Manager, revenue & staff"),
+    RECEPTIONIST("Receptionist", 4, "receptionist", "frontdesk@dscyber.in", "Reservations, check-in/out, guests & concierge"),
+    ACCOUNTANT("Accountant", 4, "accountant", "accountant@dscyber.in", "Invoices, GST slabs, folios & reports"),
+    HOUSEKEEPING("Housekeeping", 2, "housekeeping", "housekeeping@dscyber.in", "Rooms status, cleaning tasks & checklists"),
+    RESTAURANT_STAFF("Restaurant & KDS", 2, "restaurant_staff", "restaurant@dscyber.in", "In-room dining menu & kitchen queue"),
+    MAINTENANCE("Maintenance", 1, "maintenance", "maintenance@dscyber.in", "Maintenance tickets & asset health");
+
+    companion object {
+        fun fromEmail(email: String): StaffRole? {
+            val normalized = email.trim().lowercase()
+            return entries.firstOrNull { it.directoryEmail.lowercase() == normalized }
+        }
+    }
 }
 
 enum class ThemeMode(val label: String) {

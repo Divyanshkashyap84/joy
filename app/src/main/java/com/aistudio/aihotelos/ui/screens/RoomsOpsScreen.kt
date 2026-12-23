@@ -1,6 +1,5 @@
 package com.aistudio.aihotelos.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,16 +21,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MeetingRoom
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -41,7 +38,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -58,10 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.R
@@ -69,12 +63,13 @@ import com.aistudio.aihotelos.data.HousekeepingTaskEntity
 import com.aistudio.aihotelos.data.MaintenanceTicketEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
-import com.aistudio.aihotelos.ui.components.DeterministicQrCode
-import com.aistudio.aihotelos.ui.components.PillTone
+import com.aistudio.aihotelos.ui.components.EmptyStateCard
+import com.aistudio.aihotelos.ui.components.RoomInventoryBar
 import com.aistudio.aihotelos.ui.components.StatusPill
 import com.aistudio.aihotelos.ui.components.roomStatusTone
 import com.aistudio.aihotelos.ui.theme.ChampagneGold
 import com.aistudio.aihotelos.util.formatInr
+import com.aistudio.aihotelos.util.relativeTimeAgo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,18 +78,30 @@ fun RoomsOpsScreen(
     housekeepingTasks: List<HousekeepingTaskEntity>,
     maintenanceTickets: List<MaintenanceTicketEntity>,
     propertyConfig: PropertyConfigEntity?,
+    initialTab: Int = 0,
     onUpdateRoomStatus: (RoomEntity, String, String) -> Unit,
+    onUpdateRoomDetails: (RoomEntity, Double, String) -> Unit,
     onAddHousekeepingTask: (String, String, String, String, String) -> Unit,
+    onUpdateHousekeepingChecklist: (HousekeepingTaskEntity, Int) -> Unit,
     onAdvanceHousekeepingTask: (HousekeepingTaskEntity) -> Unit,
-    onAddMaintenanceTicket: (String, String, String, String, String) -> Unit,
+    onDeleteHousekeepingTask: (HousekeepingTaskEntity) -> Unit,
+    onAddMaintenanceTicket: (String, String, String, String, String, Boolean, String) -> Unit,
     onAdvanceMaintenanceTicket: (MaintenanceTicketEntity) -> Unit,
+    onDeleteMaintenanceTicket: (MaintenanceTicketEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var floorFilter by remember { mutableIntStateOf(0) } // 0 = All
-    var qrRoom by remember { mutableStateOf<RoomEntity?>(null) }
+    var roomStatusFilter by remember { mutableStateOf("all") }
+    var hkStatusFilter by remember { mutableStateOf("all") }
+    var maintFilter by remember { mutableStateOf("all") }
+
+    // Fix: track by room ID so sheet always reflects live DB state
+    var qrRoomId by remember { mutableStateOf<String?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
+    var taskPreselectRoom by remember { mutableStateOf<String?>(null) }
     var showTicketSheet by remember { mutableStateOf(false) }
+    var ticketPreselectRoom by remember { mutableStateOf<String?>(null) }
 
     val tabs = listOf("Rooms & QR", "Housekeeping", "Maintenance")
 
@@ -115,7 +122,7 @@ fun RoomsOpsScreen(
                     }
                     when (selectedTab) {
                         1 -> Button(
-                            onClick = { showTaskSheet = true },
+                            onClick = { taskPreselectRoom = null; showTaskSheet = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("add_hk_task_button")
                         ) {
@@ -124,7 +131,7 @@ fun RoomsOpsScreen(
                             Text("Task")
                         }
                         2 -> Button(
-                            onClick = { showTicketSheet = true },
+                            onClick = { ticketPreselectRoom = null; showTicketSheet = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("add_maint_ticket_button")
                         ) {
@@ -148,13 +155,16 @@ fun RoomsOpsScreen(
 
         when (selectedTab) {
             0 -> {
-                val filteredRooms = if (floorFilter == 0) rooms else rooms.filter { it.floor == floorFilter }
+                val filteredRooms = rooms.filter { r ->
+                    val floorOk = floorFilter == 0 || r.floor == floorFilter
+                    val statusOk = roomStatusFilter == "all" || r.status == roomStatusFilter
+                    floorOk && statusOk
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Editorial suite banner
                     item {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -170,7 +180,7 @@ fun RoomsOpsScreen(
                                 Box(
                                     modifier = Modifier.fillMaxSize().background(
                                         Brush.horizontalGradient(
-                                            colors = listOf(Color(0xFF0E2522).copy(alpha = 0.86f), Color.Transparent)
+                                            colors = listOf(Color(0xFF0E2522).copy(alpha = 0.88f), Color.Transparent)
                                         )
                                     )
                                 )
@@ -179,65 +189,98 @@ fun RoomsOpsScreen(
                                     modifier = Modifier.fillMaxSize().padding(16.dp)
                                 ) {
                                     Text("SMART ROOM QR", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
-                                    Text("${rooms.count { it.status == "available" }} Ready · ${rooms.count { it.status == "occupied" }} Occupied", style = MaterialTheme.typography.titleLarge, color = Color(0xFFFCFBF4))
-                                    Text("Tap any room to view QR pass & Wi-Fi", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE3EAE2))
+                                    Text(
+                                        "${rooms.count { it.status == "available" }} Ready · ${rooms.count { it.status == "occupied" }} Occupied",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color(0xFFFCFBF4)
+                                    )
+                                    Text("Tap any room for QR pass, Wi-Fi, tariff & dispatch", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE3EAE2))
                                 }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            RoomInventoryBar(
+                                available = rooms.count { it.status == "available" },
+                                occupied = rooms.count { it.status == "occupied" },
+                                cleaning = rooms.count { it.status == "cleaning" },
+                                maintenance = rooms.count { it.status == "maintenance" },
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
                             listOf(0 to "All Floors", 1 to "Floor 1", 2 to "Floor 2", 3 to "Floor 3", 4 to "Floor 4").forEach { (f, label) ->
-                                FilterChip(
-                                    selected = floorFilter == f,
-                                    onClick = { floorFilter = f },
-                                    label = { Text(label) }
-                                )
+                                FilterChip(selected = floorFilter == f, onClick = { floorFilter = f }, label = { Text(label) })
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            listOf("all" to "All", "available" to "Open", "occupied" to "Occupied", "cleaning" to "Cleaning", "maintenance" to "Maint").forEach { (k, label) ->
+                                FilterChip(selected = roomStatusFilter == k, onClick = { roomStatusFilter = k }, label = { Text(label) })
                             }
                         }
                     }
 
-                    items(filteredRooms, key = { it.id }) { room ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { qrRoom = room }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    if (filteredRooms.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.MeetingRoom,
+                                title = "No rooms match filters",
+                                subtitle = "Switch to All Floors or clear the status chip."
+                            )
+                        }
+                    } else {
+                        items(filteredRooms, key = { it.id }) { room ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { qrRoomId = room.id }
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(room.number, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                                        Text(room.roomType, style = MaterialTheme.typography.titleMedium)
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StatusPill(room.status.replace('_', ' ').replaceFirstChar { it.uppercase() }, roomStatusTone(room.status))
-                                        StatusPill(room.cleanliness.replace('_', ' ').replaceFirstChar { it.uppercase() }, roomStatusTone(room.cleanliness))
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = room.activeGuestName?.let { "Guest: $it · ${formatInr(room.nightlyRate)}/N" }
-                                            ?: "${formatInr(room.nightlyRate)}/night · ${room.notes.ifBlank { "Floor ${room.floor}" }}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { qrRoom = room },
-                                    modifier = Modifier.testTag("room_qr_btn_${room.number}")
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Rounded.QrCode2, contentDescription = "Open Room QR", tint = MaterialTheme.colorScheme.primary)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(room.number, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+                                            Text(room.roomType, style = MaterialTheme.typography.titleMedium)
+                                        }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            StatusPill(room.status.replace('_', ' ').replaceFirstChar { it.uppercase() }, roomStatusTone(room.status))
+                                            StatusPill(room.cleanliness.replace('_', ' ').replaceFirstChar { it.uppercase() }, roomStatusTone(room.cleanliness))
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = room.activeGuestName?.let { "Guest: $it · ${formatInr(room.nightlyRate)}/N" }
+                                                ?: "${formatInr(room.nightlyRate)}/night · ${room.notes.ifBlank { "Floor ${room.floor}" }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { qrRoomId = room.id },
+                                        modifier = Modifier.testTag("room_qr_btn_${room.number}")
+                                    ) {
+                                        Icon(Icons.Rounded.QrCode2, contentDescription = "Open Room QR", tint = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                             }
                         }
@@ -247,54 +290,92 @@ fun RoomsOpsScreen(
             }
 
             1 -> {
+                val filteredTasks = housekeepingTasks.filter { hkStatusFilter == "all" || it.status == hkStatusFilter }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(housekeepingTasks, key = { it.id }) { task ->
-                        val progress = if (task.checklistTotal > 0) task.checklistCompleted.toFloat() / task.checklistTotal else 0f
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                        Text("Room ${task.roomNumber} · ${task.taskType}", style = MaterialTheme.typography.titleMedium)
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf("all" to "All (${housekeepingTasks.size})", "Pending" to "Pending", "In Progress" to "In Progress", "Completed" to "Clean", "Inspected" to "Inspected").forEach { (k, label) ->
+                                FilterChip(selected = hkStatusFilter == k, onClick = { hkStatusFilter = k }, label = { Text(label) })
+                            }
+                        }
+                    }
+
+                    if (filteredTasks.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.CleaningServices,
+                                title = "No housekeeping tasks here",
+                                subtitle = "Tap + Task to dispatch turnover or turndown service."
+                            )
+                        }
+                    } else {
+                        items(filteredTasks, key = { it.id }) { task ->
+                            val progress = if (task.checklistTotal > 0) task.checklistCompleted.toFloat() / task.checklistTotal else 0f
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                            Text("Room ${task.roomNumber} · ${task.taskType}", style = MaterialTheme.typography.titleMedium)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            StatusPill(task.priority, roomStatusTone(task.priority))
+                                            IconButton(onClick = { onDeleteHousekeepingTask(task) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove task", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
                                     }
-                                    StatusPill(task.priority, roomStatusTone(task.priority))
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Assigned: ${task.assignee} · ${task.notes}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth().height(6.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    StatusPill("${task.status} (${task.checklistCompleted}/${task.checklistTotal})", roomStatusTone(task.status))
-                                    if (task.status != "Inspected") {
-                                        OutlinedButton(onClick = { onAdvanceHousekeepingTask(task) }) {
-                                            Text(
-                                                when (task.status) {
-                                                    "Pending" -> "Start Clean"
-                                                    "In Progress" -> "Mark Clean"
-                                                    else -> "Mark Inspected"
-                                                }
-                                            )
+                                    Text(
+                                        "Assigned: ${task.assignee} · ${relativeTimeAgo(task.updatedAt)}${if (task.notes.isNotBlank()) " · ${task.notes}" else ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(6.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onUpdateHousekeepingChecklist(task, task.checklistCompleted - 1) },
+                                                enabled = task.checklistCompleted > 0
+                                            ) {
+                                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease checklist", modifier = Modifier.size(18.dp))
+                                            }
+                                            StatusPill("${task.checklistCompleted}/${task.checklistTotal} done", roomStatusTone(task.status))
+                                            IconButton(
+                                                onClick = { onUpdateHousekeepingChecklist(task, task.checklistCompleted + 1) },
+                                                enabled = task.checklistCompleted < task.checklistTotal
+                                            ) {
+                                                Icon(Icons.Rounded.Add, contentDescription = "Increase checklist", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        if (task.status != "Inspected") {
+                                            OutlinedButton(onClick = { onAdvanceHousekeepingTask(task) }) {
+                                                Text(
+                                                    when (task.status) {
+                                                        "Pending" -> "Start"
+                                                        "In Progress" -> "Clean"
+                                                        else -> "Inspect"
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -306,46 +387,77 @@ fun RoomsOpsScreen(
             }
 
             2 -> {
+                val filteredTickets = maintenanceTickets.filter { maintFilter == "all" || it.status == maintFilter }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(maintenanceTickets, key = { it.id }) { ticket ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                        Icon(Icons.Rounded.Build, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                        Text(ticket.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf("all" to "All (${maintenanceTickets.size})", "Open" to "Open", "In Progress" to "In Progress", "Resolved" to "Resolved").forEach { (k, label) ->
+                                FilterChip(selected = maintFilter == k, onClick = { maintFilter = k }, label = { Text(label) })
+                            }
+                        }
+                    }
+
+                    if (filteredTickets.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.Build,
+                                title = "No tickets in this queue",
+                                subtitle = "Everything looks healthy. Tap + Ticket to log an engineering issue."
+                            )
+                        }
+                    } else {
+                        items(filteredTickets, key = { it.id }) { ticket ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.Rounded.Build, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                            Text(ticket.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            StatusPill(ticket.priority, roomStatusTone(ticket.priority))
+                                            IconButton(onClick = { onDeleteMaintenanceTicket(ticket) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete ticket", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
                                     }
-                                    StatusPill(ticket.priority, roomStatusTone(ticket.priority))
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Room ${ticket.roomNumber} · ${ticket.category} · ${ticket.assignedTo}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (ticket.notes.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(ticket.notes, style = MaterialTheme.typography.bodySmall)
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    StatusPill(ticket.status, roomStatusTone(ticket.status))
-                                    if (ticket.status != "Resolved") {
+                                    Text(
+                                        "Room ${ticket.roomNumber} · ${ticket.category} · ${ticket.assignedTo} · ${relativeTimeAgo(ticket.createdAt)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (ticket.notes.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(ticket.notes, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StatusPill(ticket.status, roomStatusTone(ticket.status))
                                         OutlinedButton(onClick = { onAdvanceMaintenanceTicket(ticket) }) {
-                                            Text(if (ticket.status == "Open") "Start Work" else "Resolve Ticket")
+                                            Text(
+                                                when (ticket.status) {
+                                                    "Open" -> "Start Work"
+                                                    "In Progress" -> "Resolve"
+                                                    else -> "Reopen"
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -358,27 +470,44 @@ fun RoomsOpsScreen(
         }
     }
 
-    qrRoom?.let { room ->
+    val liveQrRoom = qrRoomId?.let { id -> rooms.firstOrNull { it.id == id } }
+    if (liveQrRoom != null) {
         ModalBottomSheet(
-            onDismissRequest = { qrRoom = null },
+            onDismissRequest = { qrRoomId = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             RoomQrSheetContent(
-                room = room,
+                room = liveQrRoom,
                 property = propertyConfig,
-                onStatusChange = { st, cl ->
-                    onUpdateRoomStatus(room, st, cl)
-                    qrRoom = room.copy(status = st, cleanliness = cl)
+                onStatusChange = { st, cl -> onUpdateRoomStatus(liveQrRoom, st, cl) },
+                onSaveDetails = { rate, notes -> onUpdateRoomDetails(liveQrRoom, rate, notes) },
+                onQuickClean = {
+                    val rmNum = liveQrRoom.number
+                    qrRoomId = null
+                    taskPreselectRoom = rmNum
+                    selectedTab = 1
+                    showTaskSheet = true
                 },
-                onClose = { qrRoom = null }
+                onQuickMaint = {
+                    val rmNum = liveQrRoom.number
+                    qrRoomId = null
+                    ticketPreselectRoom = rmNum
+                    selectedTab = 2
+                    showTicketSheet = true
+                },
+                onClose = { qrRoomId = null }
             )
         }
     }
 
     if (showTaskSheet) {
-        ModalBottomSheet(onDismissRequest = { showTaskSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showTaskSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
             NewHousekeepingSheet(
                 rooms = rooms,
+                initialRoomNumber = taskPreselectRoom,
                 onCancel = { showTaskSheet = false },
                 onSave = { rm, type, prio, assignee, notes ->
                     onAddHousekeepingTask(rm, type, prio, assignee, notes)
@@ -389,192 +518,19 @@ fun RoomsOpsScreen(
     }
 
     if (showTicketSheet) {
-        ModalBottomSheet(onDismissRequest = { showTicketSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showTicketSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
             NewMaintenanceSheet(
                 rooms = rooms,
+                initialRoomNumber = ticketPreselectRoom,
                 onCancel = { showTicketSheet = false },
-                onSave = { title, rm, cat, prio, notes ->
-                    onAddMaintenanceTicket(title, rm, cat, prio, notes)
+                onSave = { title, rm, cat, prio, engineer, holdRoom, notes ->
+                    onAddMaintenanceTicket(title, rm, cat, prio, engineer, holdRoom, notes)
                     showTicketSheet = false
                 }
             )
-        }
-    }
-}
-
-@Composable
-private fun RoomQrSheetContent(
-    room: RoomEntity,
-    property: PropertyConfigEntity?,
-    onStatusChange: (String, String) -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    var showWifiPassword by remember { mutableStateOf(false) }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("ROOM ${room.number} · DIGITAL PASS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-        Text(room.roomType, style = MaterialTheme.typography.headlineMedium)
-
-        DeterministicQrCode(token = room.qrToken, size = 186.dp)
-        Text(
-            text = "Token: ${room.qrToken}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        // Stay-verified Wi-Fi card
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(property?.wifiSsid ?: "HorizonGrand-Guest-5G", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (showWifiPassword) property?.wifiPassword ?: "HGH-Stay-2026!" else "•••••••••••• (${property?.wifiSecurity ?: "WPA3"})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                IconButton(onClick = { showWifiPassword = !showWifiPassword }) {
-                    Icon(
-                        if (showWifiPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = if (showWifiPassword) "Hide Wi-Fi password" else "Reveal Wi-Fi password"
-                    )
-                }
-            }
-        }
-
-        // Quick Room Status controls
-        Text("Update Room State", style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.Start))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-        ) {
-            FilterChip(selected = room.status == "available" && room.cleanliness == "inspected", onClick = { onStatusChange("available", "inspected") }, label = { Text("Ready") })
-            FilterChip(selected = room.status == "occupied", onClick = { onStatusChange("occupied", "clean") }, label = { Text("Occupied") })
-            FilterChip(selected = room.status == "cleaning", onClick = { onStatusChange("cleaning", "dirty") }, label = { Text("Cleaning") })
-            FilterChip(selected = room.status == "maintenance", onClick = { onStatusChange("maintenance", "dirty") }, label = { Text("Maintenance") })
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(
-                onClick = {
-                    val shareText = "${property?.propertyName ?: "Horizon Grand"}\nRoom ${room.number} Digital Concierge Pass\nToken: ${room.qrToken}\nWi-Fi: ${property?.wifiSsid ?: "HorizonGrand-Guest-5G"} / ${property?.wifiPassword ?: "HGH-Stay-2026!"}"
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareText)
-                    }
-                    context.startActivity(Intent.createChooser(intent, "Share Room QR Pass"))
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Share Pass")
-            }
-            Button(onClick = onClose, modifier = Modifier.weight(1f)) {
-                Text("Done")
-            }
-        }
-    }
-}
-
-@Composable
-private fun NewHousekeepingSheet(
-    rooms: List<RoomEntity>,
-    onCancel: () -> Unit,
-    onSave: (String, String, String, String, String) -> Unit
-) {
-    var roomNumber by remember { mutableStateOf(rooms.firstOrNull()?.number ?: "101") }
-    var taskType by remember { mutableStateOf("Turnover") }
-    var priority by remember { mutableStateOf("High") }
-    var assignee by remember { mutableStateOf("Kavita R.") }
-    var notes by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Dispatch Housekeeping Task", style = MaterialTheme.typography.headlineMedium)
-        OutlinedTextField(value = roomNumber, onValueChange = { roomNumber = it }, label = { Text("Room Number") }, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            listOf("Turnover", "Stayover", "Deep Clean", "Inspection").forEach { t ->
-                FilterChip(selected = taskType == t, onClick = { taskType = t }, label = { Text(t) })
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Urgent", "High", "Normal", "Low").forEach { p ->
-                FilterChip(selected = priority == p, onClick = { priority = p }, label = { Text(p) })
-            }
-        }
-        OutlinedTextField(value = assignee, onValueChange = { assignee = it }, label = { Text("Staff Assignee") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
-            Button(
-                onClick = { onSave(roomNumber.trim(), taskType, priority, assignee.trim(), notes.trim()) },
-                enabled = roomNumber.isNotBlank(),
-                modifier = Modifier.weight(1f)
-            ) { Text("Dispatch") }
-        }
-    }
-}
-
-@Composable
-private fun NewMaintenanceSheet(
-    rooms: List<RoomEntity>,
-    onCancel: () -> Unit,
-    onSave: (String, String, String, String, String) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var roomNumber by remember { mutableStateOf(rooms.firstOrNull()?.number ?: "101") }
-    var category by remember { mutableStateOf("HVAC") }
-    var priority by remember { mutableStateOf("High") }
-    var notes by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Report Maintenance Issue", style = MaterialTheme.typography.headlineMedium)
-        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Issue Summary *") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = roomNumber, onValueChange = { roomNumber = it }, label = { Text("Room Number") }, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            listOf("HVAC", "Plumbing", "Electrical", "Lock/QR", "Furniture").forEach { c ->
-                FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c) })
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Urgent", "High", "Normal", "Low").forEach { p ->
-                FilterChip(selected = priority == p, onClick = { priority = p }, label = { Text(p) })
-            }
-        }
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Details") }, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
-            Button(
-                onClick = { onSave(title.trim(), roomNumber.trim(), category, priority, notes.trim()) },
-                enabled = title.trim().length >= 3,
-                modifier = Modifier.weight(1f)
-            ) { Text("Log Ticket") }
         }
     }
 }

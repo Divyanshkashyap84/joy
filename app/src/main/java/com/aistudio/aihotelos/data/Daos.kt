@@ -57,6 +57,9 @@ interface ReservationDao {
     @Query("SELECT * FROM reservations WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ReservationEntity?
 
+    @Query("SELECT * FROM reservations WHERE roomId = :roomId AND status IN ('pending', 'confirmed', 'checked_in') AND checkIn < :checkOut AND checkOut > :checkIn")
+    suspend fun getOverlappingForRoom(roomId: String, checkIn: String, checkOut: String): List<ReservationEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(reservation: ReservationEntity)
 
@@ -68,6 +71,12 @@ interface ReservationDao {
 interface InvoiceDao {
     @Query("SELECT * FROM invoices ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<InvoiceEntity>>
+
+    @Query("SELECT * FROM invoices WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): InvoiceEntity?
+
+    @Query("SELECT * FROM invoices WHERE reservationId = :reservationId ORDER BY createdAt DESC")
+    suspend fun getByReservationId(reservationId: String): List<InvoiceEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(invoice: InvoiceEntity)
@@ -86,6 +95,9 @@ interface HousekeepingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tasks: List<HousekeepingTaskEntity>)
+
+    @Query("DELETE FROM housekeeping_tasks WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Dao
@@ -98,6 +110,9 @@ interface MaintenanceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tickets: List<MaintenanceTicketEntity>)
+
+    @Query("DELETE FROM maintenance_tickets WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Dao
@@ -110,6 +125,12 @@ interface DiningDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMenu(items: List<MenuItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMenuItem(item: MenuItemEntity)
+
+    @Query("DELETE FROM menu_items WHERE id = :id")
+    suspend fun deleteMenuItemById(id: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOrder(order: DiningOrderEntity)
@@ -182,16 +203,22 @@ interface PropertyDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAttractions(items: List<NearbyAttractionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAttraction(item: NearbyAttractionEntity)
+
+    @Query("DELETE FROM nearby_attractions WHERE id = :id")
+    suspend fun deleteAttractionById(id: String)
 }
 
 @Dao
 interface AuditDao {
-    @Query("SELECT * FROM audit_logs ORDER BY createdAt DESC LIMIT 80")
+    @Query("SELECT * FROM audit_logs ORDER BY createdAt DESC LIMIT 200")
     fun observeRecent(): Flow<List<AuditLogEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(log: AuditLogEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(logs: List<AuditLogEntity>)
 }

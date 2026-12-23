@@ -1,5 +1,6 @@
 package com.aistudio.aihotelos.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,33 +20,28 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -59,12 +55,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.data.GuestEntity
 import com.aistudio.aihotelos.data.InvoiceEntity
+import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.ReservationEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.ui.components.EmptyStateCard
@@ -73,13 +72,12 @@ import com.aistudio.aihotelos.ui.components.GuestLoyaltyBadge
 import com.aistudio.aihotelos.ui.components.PillTone
 import com.aistudio.aihotelos.ui.components.StatusPill
 import com.aistudio.aihotelos.ui.components.roomStatusTone
+import com.aistudio.aihotelos.util.calculateDiningGst
 import com.aistudio.aihotelos.util.calculateHospitalityGst
-import com.aistudio.aihotelos.util.dayOffsetIso
 import com.aistudio.aihotelos.util.formatInr
+import com.aistudio.aihotelos.util.formatInrExact
 import com.aistudio.aihotelos.util.nightsBetween
 import com.aistudio.aihotelos.util.shortDate
-import com.aistudio.aihotelos.util.todayIso
-import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,23 +86,34 @@ fun DeskScreen(
     guests: List<GuestEntity>,
     rooms: List<RoomEntity>,
     invoices: List<InvoiceEntity>,
+    propertyConfig: PropertyConfigEntity?,
+    initialTab: Int = 0,
     onCreateReservation: (GuestEntity, RoomEntity, String, String, Int, Int, String, String) -> Unit,
     onUpdateReservationStatus: (ReservationEntity, String) -> Unit,
+    onReassignReservationRoom: (ReservationEntity, RoomEntity) -> Unit,
     onSaveGuest: (GuestEntity) -> Unit,
+    onDeleteGuest: (GuestEntity) -> Unit,
+    onCreateManualInvoice: (String, String, Double, Int, String, Boolean) -> Unit,
     onMarkInvoicePaid: (InvoiceEntity, String) -> Unit,
+    onRefundInvoice: (InvoiceEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var search by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("all") }
+    var guestFilter by remember { mutableStateOf("all") }
+    var invoiceFilter by remember { mutableStateOf("all") }
     var showBookingSheet by remember { mutableStateOf(false) }
+    var bookingGuest by remember { mutableStateOf<GuestEntity?>(null) }
+    var selectedReservationId by remember { mutableStateOf<String?>(null) }
     var showGuestSheet by remember { mutableStateOf(false) }
     var editingGuest by remember { mutableStateOf<GuestEntity?>(null) }
+    var showInvoiceSheet by remember { mutableStateOf(false) }
 
     val tabs = listOf("Reservations", "Guests & CRM", "Billing & GST")
 
     Column(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        // Header
         Surface(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
@@ -119,9 +128,9 @@ fun DeskScreen(
                         Text("FRONT DESK & PMS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
                         Text("Bookings & Guests", style = MaterialTheme.typography.headlineMedium)
                     }
-                    if (selectedTab == 0) {
-                        Button(
-                            onClick = { showBookingSheet = true },
+                    when (selectedTab) {
+                        0 -> Button(
+                            onClick = { bookingGuest = null; showBookingSheet = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("desk_new_booking_button")
                         ) {
@@ -129,8 +138,7 @@ fun DeskScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Book")
                         }
-                    } else if (selectedTab == 1) {
-                        Button(
+                        1 -> Button(
                             onClick = { editingGuest = null; showGuestSheet = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("desk_add_guest_button")
@@ -138,6 +146,15 @@ fun DeskScreen(
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Guest")
+                        }
+                        2 -> Button(
+                            onClick = { showInvoiceSheet = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("desk_add_invoice_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Invoice")
                         }
                     }
                 }
@@ -161,6 +178,7 @@ fun DeskScreen(
                     val matchesSearch = q.isEmpty() ||
                         r.guestName.lowercase().contains(q) ||
                         r.reference.lowercase().contains(q) ||
+                        r.roomType.lowercase().contains(q) ||
                         (r.roomNumber?.contains(q) == true)
                     matchesFilter && matchesSearch
                 }
@@ -173,7 +191,7 @@ fun DeskScreen(
                         OutlinedTextField(
                             value = search,
                             onValueChange = { search = it },
-                            placeholder = { Text("Search guest, room, or ref…") },
+                            placeholder = { Text("Search guest, room, type, or ref…") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
@@ -184,12 +202,14 @@ fun DeskScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            listOf("all" to "All", "confirmed" to "Confirmed", "checked_in" to "In-House", "checked_out" to "Departed", "cancelled" to "Cancelled").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = statusFilter == key,
-                                    onClick = { statusFilter = key },
-                                    label = { Text(label) }
-                                )
+                            listOf(
+                                "all" to "All (${reservations.size})",
+                                "confirmed" to "Confirmed (${reservations.count { it.status == "confirmed" }})",
+                                "checked_in" to "In-House (${reservations.count { it.status == "checked_in" }})",
+                                "checked_out" to "Departed (${reservations.count { it.status == "checked_out" }})",
+                                "cancelled" to "Cancelled (${reservations.count { it.status == "cancelled" }})"
+                            ).forEach { (key, label) ->
+                                FilterChip(selected = statusFilter == key, onClick = { statusFilter = key }, label = { Text(label) })
                             }
                         }
                     }
@@ -206,6 +226,7 @@ fun DeskScreen(
                         items(filtered, key = { it.id }) { res ->
                             ReservationCard(
                                 reservation = res,
+                                onOpenDetail = { selectedReservationId = res.id },
                                 onCheckIn = { onUpdateReservationStatus(res, "checked_in") },
                                 onCheckOut = { onUpdateReservationStatus(res, "checked_out") },
                                 onCancel = { onUpdateReservationStatus(res, "cancelled") }
@@ -218,8 +239,22 @@ fun DeskScreen(
 
             1 -> {
                 val filteredGuests = guests.filter { g ->
+                    val matchesTier = when (guestFilter) {
+                        "vip" -> g.isVip
+                        "platinum" -> g.loyaltyTier == "platinum"
+                        "gold" -> g.loyaltyTier == "gold"
+                        "corporate" -> g.companyName.isNotBlank()
+                        "blocked" -> g.isBlacklisted
+                        else -> true
+                    }
                     val q = search.trim().lowercase()
-                    q.isEmpty() || g.fullName.lowercase().contains(q) || g.companyName.lowercase().contains(q) || g.email.lowercase().contains(q)
+                    val matchesSearch = q.isEmpty() ||
+                        g.fullName.lowercase().contains(q) ||
+                        g.companyName.lowercase().contains(q) ||
+                        g.email.lowercase().contains(q) ||
+                        g.phone.lowercase().contains(q) ||
+                        g.loyaltyTier.lowercase().contains(q)
+                    matchesTier && matchesSearch
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -230,65 +265,82 @@ fun DeskScreen(
                         OutlinedTextField(
                             value = search,
                             onValueChange = { search = it },
-                            placeholder = { Text("Search guests, email, or company…") },
+                            placeholder = { Text("Search guests, phone, email, or company…") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().testTag("guests_search")
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusPill("VIP: ${guests.count { it.isVip }}", PillTone.GOLD)
-                            StatusPill("Platinum: ${guests.count { it.loyaltyTier == "platinum" }}", PillTone.EMERALD)
-                            StatusPill("Corporate: ${guests.count { it.companyName.isNotBlank() }}", PillTone.NEUTRAL)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf(
+                                "all" to "All (${guests.size})",
+                                "vip" to "VIP (${guests.count { it.isVip }})",
+                                "platinum" to "Platinum (${guests.count { it.loyaltyTier == "platinum" }})",
+                                "gold" to "Gold (${guests.count { it.loyaltyTier == "gold" }})",
+                                "corporate" to "Corporate (${guests.count { it.companyName.isNotBlank() }})",
+                                "blocked" to "Blocked (${guests.count { it.isBlacklisted }})"
+                            ).forEach { (key, label) ->
+                                FilterChip(selected = guestFilter == key, onClick = { guestFilter = key }, label = { Text(label) })
+                            }
                         }
                     }
 
-                    items(filteredGuests, key = { it.id }) { guest ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { editingGuest = guest; showGuestSheet = true }
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(guest.fullName, style = MaterialTheme.typography.titleMedium)
-                                        if (guest.companyName.isNotBlank()) {
-                                            Text(guest.companyName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (filteredGuests.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.Search,
+                                title = "No matching guest profiles",
+                                subtitle = "Adjust your search or add a new guest from the Desk."
+                            )
+                        }
+                    } else {
+                        items(filteredGuests, key = { it.id }) { guest ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editingGuest = guest; showGuestSheet = true }
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(guest.fullName, style = MaterialTheme.typography.titleMedium)
+                                            if (guest.companyName.isNotBlank()) {
+                                                Text(guest.companyName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
+                                        GuestLoyaltyBadge(guest.loyaltyTier)
                                     }
-                                    GuestLoyaltyBadge(guest.loyaltyTier)
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                GuestFlagsRow(guest.isVip, guest.isBlacklisted, guest.companyName.isNotBlank())
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (guest.phone.isNotBlank()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text(guest.phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    GuestFlagsRow(guest.isVip, guest.isBlacklisted, guest.companyName.isNotBlank())
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (guest.phone.isNotBlank()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(guest.phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
+                                        Text("${guest.staysCount} stays · ${guest.loyaltyPoints} pts", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                                     }
-                                    Text("${guest.staysCount} stays · ${guest.loyaltyPoints} pts", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                                }
-                                if (guest.dietary.isNotBlank() || guest.allergies.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = listOfNotNull(
-                                            guest.dietary.takeIf { it.isNotBlank() }?.let { "Diet: $it" },
-                                            guest.allergies.takeIf { it.isNotBlank() }?.let { "Allergy: $it" }
-                                        ).joinToString(" · "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (guest.dietary.isNotBlank() || guest.allergies.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = listOfNotNull(
+                                                guest.dietary.takeIf { it.isNotBlank() }?.let { "Diet: $it" },
+                                                guest.allergies.takeIf { it.isNotBlank() }?.let { "Allergy: $it" }
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -298,16 +350,37 @@ fun DeskScreen(
             }
 
             2 -> {
-                var calcRate by remember { mutableStateOf(6500f) }
+                var isDiningMode by remember { mutableStateOf(false) }
+                var rateText by remember { mutableStateOf("6500") }
                 var calcNights by remember { mutableIntStateOf(2) }
-                val calcResult = calculateHospitalityGst(calcRate.toDouble(), calcNights)
+                val rateVal = rateText.toDoubleOrNull() ?: 0.0
+                val calcResult = if (isDiningMode) calculateDiningGst(rateVal) else calculateHospitalityGst(rateVal, calcNights)
+
+                val paidSum = invoices.filter { it.status == "paid" }.sumOf { it.totalAmount }
+                val openSum = invoices.filter { it.status == "open" }.sumOf { it.totalAmount }
+                val gstCollected = invoices.filter { it.status == "paid" }.sumOf { it.gstAmount }
+                val filteredInvoices = invoices.filter { inv ->
+                    val matchStatus = invoiceFilter == "all" || inv.status == invoiceFilter
+                    val q = search.trim().lowercase()
+                    val matchQ = q.isEmpty() || inv.guestName.lowercase().contains(q) || inv.invoiceNumber.lowercase().contains(q) || inv.description.lowercase().contains(q)
+                    matchStatus && matchQ
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Indian Hospitality GST Slab Calculator (packages/shared/src/index.ts)
+                    // Ledger Summary Strip
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            LedgerMiniCard("Collected", formatInr(paidSum), PillTone.EMERALD, Modifier.weight(1f))
+                            LedgerMiniCard("Open", formatInr(openSum), PillTone.AMBER, Modifier.weight(1f))
+                            LedgerMiniCard("GST Paid", formatInr(gstCollected), PillTone.GOLD, Modifier.weight(1f))
+                        }
+                    }
+
+                    // Expanded GST Calculator
                     item {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -316,50 +389,57 @@ fun DeskScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Rounded.Calculate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text("GST Hospitality Slab Calculator", style = MaterialTheme.typography.titleMedium)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.Calculate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Text("GST Slab Calculator", style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    StatusPill("${calcResult.taxRatePercent}% GST", PillTone.GOLD)
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    "≤ ₹1,000 → 0% · ₹1,001–₹7,500 → 12% · > ₹7,500 → 18%",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(selected = !isDiningMode, onClick = { isDiningMode = false }, label = { Text("Room Stay (0/12/18%)") })
+                                    FilterChip(selected = isDiningMode, onClick = { isDiningMode = true }, label = { Text("F&B Dining (5%)") })
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = rateText,
+                                    onValueChange = { rateText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                    label = { Text(if (isDiningMode) "Food & Beverage Subtotal (₹)" else "Nightly Room Tariff (₹)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Nightly Tariff: ${formatInr(calcRate.toDouble())}", style = MaterialTheme.typography.titleSmall)
-                                    StatusPill("${calcResult.taxRatePercent}% GST Slab", PillTone.GOLD)
-                                }
                                 Slider(
-                                    value = calcRate,
-                                    onValueChange = { calcRate = it },
-                                    valueRange = 500f..18000f,
-                                    steps = 34
+                                    value = rateVal.toFloat().coerceIn(500f, 18000f),
+                                    onValueChange = { rateText = it.toInt().toString() },
+                                    valueRange = 500f..18000f
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Nights:", style = MaterialTheme.typography.bodySmall)
-                                    listOf(1, 2, 3, 5).forEach { n ->
-                                        FilterChip(
-                                            selected = calcNights == n,
-                                            onClick = { calcNights = n },
-                                            label = { Text("${n}N") }
-                                        )
+                                if (!isDiningMode) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Nights:", style = MaterialTheme.typography.bodySmall)
+                                        listOf(1, 2, 3, 5, 7).forEach { n ->
+                                            FilterChip(selected = calcNights == n, onClick = { calcNights = n }, label = { Text("${n}N") })
+                                        }
                                     }
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column {
-                                        Text("Base (${calcNights}N)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("Base", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Text(formatInr(calcResult.baseAmount), style = MaterialTheme.typography.titleSmall)
                                     }
                                     Column {
-                                        Text("GST (${calcResult.taxRatePercent}%)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(formatInr(calcResult.taxAmount), style = MaterialTheme.typography.titleSmall)
+                                        Text("CGST / SGST", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("${formatInrExact(calcResult.cgstAmount)} each", style = MaterialTheme.typography.titleSmall)
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
-                                        Text("Total Payable", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(formatInr(calcResult.totalWithTax), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                        Text("Total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(formatInrExact(calcResult.totalWithTax), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -367,64 +447,50 @@ fun DeskScreen(
                     }
 
                     item {
-                        Text("Invoices & Folios", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            placeholder = { Text("Search invoice #, guest, or item…") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf("all" to "All (${invoices.size})", "open" to "Open", "paid" to "Paid", "refunded" to "Refunded").forEach { (k, label) ->
+                                FilterChip(selected = invoiceFilter == k, onClick = { invoiceFilter = k }, label = { Text(label) })
+                            }
+                        }
                     }
 
-                    items(invoices, key = { it.id }) { inv ->
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(inv.invoiceNumber, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                        Text(inv.guestName, style = MaterialTheme.typography.bodyMedium)
+                    if (filteredInvoices.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.Receipt,
+                                title = "No invoices match",
+                                subtitle = "Adjust filters or issue a manual charge invoice."
+                            )
+                        }
+                    } else {
+                        items(filteredInvoices, key = { it.id }) { inv ->
+                            InvoiceCard(
+                                inv = inv,
+                                onPay = { method -> onMarkInvoicePaid(inv, method) },
+                                onRefund = { onRefundInvoice(inv) },
+                                onShare = {
+                                    val receipt = com.aistudio.aihotelos.data.WhatsAppBotEngine.buildInvoiceWhatsAppMessage(
+                                        propertyName = propertyConfig?.propertyName ?: "Horizon Grand Heritage Hotel",
+                                        gstin = propertyConfig?.gstNumber.orEmpty(),
+                                        invoice = inv
+                                    )
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, receipt)
                                     }
-                                    StatusPill(inv.status.replaceFirstChar { it.uppercase() }, roomStatusTone(inv.status))
+                                    context.startActivity(Intent.createChooser(intent, "Share GST Invoice"))
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(inv.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            "Base ${formatInr(inv.baseAmount)} + ${inv.gstPercent}% GST (${formatInr(inv.gstAmount)})",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(formatInr(inv.totalAmount), style = MaterialTheme.typography.titleMedium)
-                                    }
-                                    if (inv.status == "open") {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            OutlinedButton(
-                                                onClick = { onMarkInvoicePaid(inv, "upi") },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("Pay UPI", style = MaterialTheme.typography.labelMedium)
-                                            }
-                                            Button(
-                                                onClick = { onMarkInvoicePaid(inv, "card") },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("Card", style = MaterialTheme.typography.labelMedium)
-                                            }
-                                        }
-                                    } else {
-                                        StatusPill(inv.paymentMethod.uppercase(), PillTone.NEUTRAL, Icons.Rounded.CheckCircle)
-                                    }
-                                }
-                            }
+                            )
                         }
                     }
                     item { Spacer(modifier = Modifier.height(12.dp)) }
@@ -441,11 +507,46 @@ fun DeskScreen(
             BookingDeskSheetContent(
                 guests = guests,
                 rooms = rooms.filter { it.status == "available" },
+                preselectedGuest = bookingGuest,
                 onCancel = { showBookingSheet = false },
-                onConfirm = { g, r, cIn, cOut, adults, source, notes ->
-                    onCreateReservation(g, r, cIn, cOut, adults, 0, source, notes)
+                onConfirm = { g, r, cIn, cOut, adults, children, source, notes ->
+                    onCreateReservation(g, r, cIn, cOut, adults, children, source, notes)
                     showBookingSheet = false
                 }
+            )
+        }
+    }
+
+    val activeRes = reservations.firstOrNull { it.id == selectedReservationId }
+    if (activeRes != null) {
+        val linkedInv = invoices.firstOrNull { it.reservationId == activeRes.id }
+        ModalBottomSheet(
+            onDismissRequest = { selectedReservationId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            ReservationDetailSheet(
+                reservation = activeRes,
+                availableRooms = rooms.filter { it.status == "available" || it.id == activeRes.roomId },
+                linkedInvoice = linkedInv,
+                onReassignRoom = { rm -> onReassignReservationRoom(activeRes, rm) },
+                onStatusChange = { st -> onUpdateReservationStatus(activeRes, st) },
+                onShare = {
+                    val slip = """
+                        ${propertyConfig?.propertyName ?: "Horizon Grand Heritage Hotel"}
+                        Reservation Slip: ${activeRes.reference}
+                        Guest: ${activeRes.guestName}
+                        Room: ${activeRes.roomNumber ?: "Assigned at check-in"} (${activeRes.roomType})
+                        Dates: ${shortDate(activeRes.checkIn)} → ${shortDate(activeRes.checkOut)}
+                        Total: ${formatInrExact(activeRes.totalWithTax)} (incl. ${activeRes.gstPercent}% GST)
+                        Status: ${activeRes.status.replace('_', ' ').uppercase()}
+                    """.trimIndent()
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, slip)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share Reservation Slip"))
+                },
+                onClose = { selectedReservationId = null }
             )
         }
     }
@@ -457,6 +558,16 @@ fun DeskScreen(
         ) {
             GuestFormSheetContent(
                 existing = editingGuest,
+                pastReservations = editingGuest?.let { g -> reservations.filter { it.guestId == g.id } }.orEmpty(),
+                onBookAgain = { g ->
+                    showGuestSheet = false
+                    bookingGuest = g
+                    showBookingSheet = true
+                },
+                onDelete = { g ->
+                    onDeleteGuest(g)
+                    showGuestSheet = false
+                },
                 onCancel = { showGuestSheet = false },
                 onSave = { guest ->
                     onSaveGuest(guest)
@@ -465,15 +576,48 @@ fun DeskScreen(
             )
         }
     }
+
+    if (showInvoiceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showInvoiceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            ManualInvoiceSheetContent(
+                guests = guests,
+                onCancel = { showInvoiceSheet = false },
+                onCreate = { gName, desc, base, gst, method, paid ->
+                    onCreateManualInvoice(gName, desc, base, gst, method, paid)
+                    showInvoiceSheet = false
+                }
+            )
+        }
+    }
 }
 
 @Composable
-private fun ReservationCard(
-    reservation: ReservationEntity,
-    onCheckIn: () -> Unit,
-    onCheckOut: () -> Unit,
-    onCancel: () -> Unit
+private fun LedgerMiniCard(label: String, value: String, tone: PillTone, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            StatusPill(label, tone)
+            Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun InvoiceCard(
+    inv: InvoiceEntity,
+    onPay: (String) -> Unit,
+    onRefund: () -> Unit,
+    onShare: () -> Unit
 ) {
+    var showPayMethods by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -487,9 +631,83 @@ private fun ReservationCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text(inv.invoiceNumber, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(inv.guestName, style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(inv.status.replaceFirstChar { it.uppercase() }, roomStatusTone(inv.status))
+                    IconButton(onClick = onShare) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share GST receipt", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            Text(inv.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Base ${formatInr(inv.baseAmount)} + ${inv.gstPercent}% GST (${formatInrExact(inv.gstAmount)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(formatInrExact(inv.totalAmount), style = MaterialTheme.typography.titleMedium)
+                }
+                when (inv.status) {
+                    "open" -> OutlinedButton(onClick = { showPayMethods = !showPayMethods }) {
+                        Text(if (showPayMethods) "Close" else "Settle")
+                    }
+                    "paid" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        StatusPill(inv.paymentMethod.uppercase(), PillTone.NEUTRAL, Icons.Rounded.CheckCircle)
+                        TextButton(onClick = onRefund) { Text("Refund", color = MaterialTheme.colorScheme.error) }
+                    }
+                    else -> StatusPill("Refunded", PillTone.AMBER)
+                }
+            }
+            if (showPayMethods && inv.status == "open") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf("upi" to "UPI", "card" to "Card", "cash" to "Cash", "bank_transfer" to "Bank").forEach { (k, label) ->
+                        Button(
+                            onClick = { onPay(k); showPayMethods = false },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReservationCard(
+    reservation: ReservationEntity,
+    onOpenDetail: () -> Unit,
+    onCheckIn: () -> Unit,
+    onCheckOut: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenDetail() }
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(reservation.guestName, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${reservation.reference} · ${reservation.roomType} ${reservation.roomNumber?.let { "(#$it)" } ?: ""}",
+                        "${reservation.reference} · ${reservation.roomType} ${reservation.roomNumber?.let { "(#$it)" } ?: ""} · ${reservation.adults}A${if (reservation.children > 0) " ${reservation.children}C" else ""}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -500,10 +718,7 @@ private fun ReservationCard(
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     "${shortDate(reservation.checkIn)} → ${shortDate(reservation.checkOut)} (${nightsBetween(reservation.checkIn, reservation.checkOut)}N)",
                     style = MaterialTheme.typography.bodySmall,
@@ -519,233 +734,12 @@ private fun ReservationCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (reservation.status == "confirmed") {
-                        Button(onClick = onCheckIn, modifier = Modifier.weight(1f)) {
-                            Text("Check In")
-                        }
-                        OutlinedButton(onClick = onCancel) {
-                            Text("Cancel")
-                        }
+                        Button(onClick = onCheckIn, modifier = Modifier.weight(1f)) { Text("Check In") }
+                        OutlinedButton(onClick = onCancel) { Text("Cancel") }
                     } else if (reservation.status == "checked_in") {
-                        Button(onClick = onCheckOut, modifier = Modifier.weight(1f)) {
-                            Text("Check Out & Clean")
-                        }
+                        Button(onClick = onCheckOut, modifier = Modifier.weight(1f)) { Text("Check Out & Clean") }
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun BookingDeskSheetContent(
-    guests: List<GuestEntity>,
-    rooms: List<RoomEntity>,
-    onCancel: () -> Unit,
-    onConfirm: (GuestEntity, RoomEntity, String, String, Int, String, String) -> Unit
-) {
-    var selectedGuest by remember { mutableStateOf(guests.firstOrNull()) }
-    var selectedRoom by remember { mutableStateOf(rooms.firstOrNull()) }
-    var guestExpanded by remember { mutableStateOf(false) }
-    var roomExpanded by remember { mutableStateOf(false) }
-    var nights by remember { mutableIntStateOf(2) }
-    var adults by remember { mutableIntStateOf(2) }
-    var source by remember { mutableStateOf("front_desk") }
-    var notes by remember { mutableStateOf("") }
-
-    val checkIn = todayIso()
-    val checkOut = dayOffsetIso(nights.toLong())
-    val gst = selectedRoom?.let { calculateHospitalityGst(it.nightlyRate, nights) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("Booking Desk · Live Availability", style = MaterialTheme.typography.headlineMedium)
-
-        if (rooms.isEmpty()) {
-            Text("No available rooms right now. Check out or inspect a cleaning room first.", color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End)) { Text("Close") }
-            return
-        }
-
-        ExposedDropdownMenuBox(expanded = guestExpanded, onExpandedChange = { guestExpanded = it }) {
-            OutlinedTextField(
-                value = selectedGuest?.fullName ?: "Select guest",
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Guest") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = guestExpanded) },
-                modifier = Modifier.menuAnchor().fillMaxWidth()
-            )
-            ExposedDropdownMenu(expanded = guestExpanded, onDismissRequest = { guestExpanded = false }) {
-                guests.forEach { g ->
-                    DropdownMenuItem(
-                        text = { Text("${g.fullName} (${g.loyaltyTier.replaceFirstChar { it.uppercase() }})") },
-                        onClick = { selectedGuest = g; guestExpanded = false }
-                    )
-                }
-            }
-        }
-
-        ExposedDropdownMenuBox(expanded = roomExpanded, onExpandedChange = { roomExpanded = it }) {
-            OutlinedTextField(
-                value = selectedRoom?.let { "Room ${it.number} · ${it.roomType} (${formatInr(it.nightlyRate)}/N)" } ?: "Select room",
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Available Room") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roomExpanded) },
-                modifier = Modifier.menuAnchor().fillMaxWidth()
-            )
-            ExposedDropdownMenu(expanded = roomExpanded, onDismissRequest = { roomExpanded = false }) {
-                rooms.forEach { r ->
-                    DropdownMenuItem(
-                        text = { Text("Room ${r.number} · ${r.roomType} · ${formatInr(r.nightlyRate)}/N") },
-                        onClick = { selectedRoom = r; roomExpanded = false }
-                    )
-                }
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Stay:", style = MaterialTheme.typography.titleSmall)
-            listOf(1, 2, 3, 5).forEach { n ->
-                FilterChip(selected = nights == n, onClick = { nights = n }, label = { Text("${n}N") })
-            }
-        }
-        Text("Dates: ${shortDate(checkIn)} → ${shortDate(checkOut)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Source:", style = MaterialTheme.typography.titleSmall)
-            listOf("front_desk" to "Desk", "walk_in" to "Walk-in", "phone" to "Phone").forEach { (k, label) ->
-                FilterChip(selected = source == k, onClick = { source = k }, label = { Text(label) })
-            }
-        }
-
-        OutlinedTextField(
-            value = notes,
-            onValueChange = { notes = it },
-            label = { Text("Special requests / notes") },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        if (gst != null) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Base ${formatInr(gst.baseAmount)}", style = MaterialTheme.typography.bodySmall)
-                        Text("GST (${gst.taxRatePercent}%): ${formatInr(gst.taxAmount)}", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text("Total ${formatInr(gst.totalWithTax)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
-            Button(
-                onClick = {
-                    val g = selectedGuest
-                    val r = selectedRoom
-                    if (g != null && r != null) onConfirm(g, r, checkIn, checkOut, adults, source, notes)
-                },
-                enabled = selectedGuest != null && selectedRoom != null,
-                modifier = Modifier.weight(1f).testTag("confirm_booking_button")
-            ) {
-                Text("Confirm")
-            }
-        }
-    }
-}
-
-@Composable
-private fun GuestFormSheetContent(
-    existing: GuestEntity?,
-    onCancel: () -> Unit,
-    onSave: (GuestEntity) -> Unit
-) {
-    var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
-    var email by remember { mutableStateOf(existing?.email ?: "") }
-    var phone by remember { mutableStateOf(existing?.phone ?: "") }
-    var company by remember { mutableStateOf(existing?.companyName ?: "") }
-    var tier by remember { mutableStateOf(existing?.loyaltyTier ?: "standard") }
-    var isVip by remember { mutableStateOf(existing?.isVip ?: false) }
-    var dietary by remember { mutableStateOf(existing?.dietary ?: "") }
-    var allergies by remember { mutableStateOf(existing?.allergies ?: "") }
-    var notes by remember { mutableStateOf(existing?.notes ?: "") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(if (existing == null) "Add Guest Profile" else "Edit ${existing.fullName}", style = MaterialTheme.typography.headlineMedium)
-
-        OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name *") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = company, onValueChange = { company = it }, label = { Text("Company (optional)") }, modifier = Modifier.fillMaxWidth())
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            listOf("standard", "silver", "gold", "platinum").forEach { t ->
-                FilterChip(
-                    selected = tier == t,
-                    onClick = { tier = t },
-                    label = { Text(t.replaceFirstChar { it.uppercase() }) }
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("VIP Guest", style = MaterialTheme.typography.titleSmall)
-            Switch(checked = isVip, onCheckedChange = { isVip = it })
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = dietary, onValueChange = { dietary = it }, label = { Text("Dietary") }, modifier = Modifier.weight(1f))
-            OutlinedTextField(value = allergies, onValueChange = { allergies = it }, label = { Text("Allergies") }, modifier = Modifier.weight(1f))
-        }
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Internal Notes") }, modifier = Modifier.fillMaxWidth())
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp, top = 4.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
-            Button(
-                onClick = {
-                    val saved = (existing ?: GuestEntity(id = UUID.randomUUID().toString(), fullName = fullName.trim()))
-                        .copy(
-                            fullName = fullName.trim(),
-                            email = email.trim(),
-                            phone = phone.trim(),
-                            companyName = company.trim(),
-                            loyaltyTier = tier,
-                            isVip = isVip,
-                            dietary = dietary.trim(),
-                            allergies = allergies.trim(),
-                            notes = notes.trim()
-                        )
-                    onSave(saved)
-                },
-                enabled = fullName.trim().length >= 2,
-                modifier = Modifier.weight(1f).testTag("save_guest_button")
-            ) {
-                Text("Save Guest")
             }
         }
     }

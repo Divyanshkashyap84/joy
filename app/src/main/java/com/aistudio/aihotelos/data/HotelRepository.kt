@@ -1,11 +1,20 @@
 package com.aistudio.aihotelos.data
 
+import androidx.room.withTransaction
+import com.aistudio.aihotelos.util.calculateDiningGst
 import com.aistudio.aihotelos.util.calculateHospitalityGst
+import com.aistudio.aihotelos.util.dayOffsetIso
 import com.aistudio.aihotelos.util.formatInr
+import com.aistudio.aihotelos.util.isValidIsoDate
+import com.aistudio.aihotelos.util.loyaltyTierForPoints
 import com.aistudio.aihotelos.util.nightsBetween
 import com.aistudio.aihotelos.util.todayIso
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.UUID
 
 class HotelRepository(
@@ -31,6 +40,16 @@ class HotelRepository(
 
     suspend fun ensureSeeded() = HotelSeedData.seedIfEmpty(db)
 
+    suspend fun getAllRoomsSnapshot(): List<RoomEntity> = db.roomDao().observeAll().first()
+
+    suspend fun resetDemoData(actorRole: String) = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            db.clearAllTables()
+            HotelSeedData.seedIfEmpty(db)
+            logAudit("system.reset", "Property", "Reset workspace data to Horizon Grand demo snapshot", actorRole)
+        }
+    }
+
     private suspend fun logAudit(action: String, entityType: String, summary: String, role: String) {
         db.auditDao().insert(
             AuditLogEntity(
@@ -43,6 +62,12 @@ class HotelRepository(
         )
     }
 
+    suspend fun recordAudit(action: String, entityType: String, summary: String, role: String) =
+        logAudit(action, entityType, summary, role)
+
+    private fun generateUniqueCode(prefix: String): String =
+        "$prefix-${UUID.randomUUID().toString().replace("-", "").take(8).uppercase()}"
+
     // --- Reservations ---
     suspend fun createReservation(
         guest: GuestEntity,
@@ -54,44 +79,57 @@ class HotelRepository(
         source: String,
         notes: String,
         actorRole: String
-    ) {
-        val nights = nightsBetween(checkIn, checkOut)
-        val gst = calculateHospitalityGst(room.nightlyRate, nights)
-        val ref = "HGH-${(1000..9999).random()}"
-        val resId = UUID.randomUUID().toString()
-        val status = if (checkIn <= todayIso() && room.status == "available") "checked_in" else "confirmed"
+    ): ReservationEntity = db.withTransaction {
+        require(isValidIsoDate(checkIn) && isValidIsoDate(checkOut)) { "Invalid check-in or check-out date format." }
+        require(checkOut > checkIn) { "Check-out date must be after check-in date." }
+        val liveRoom = db.roomDao().getById(room.id) ?: throw IllegalStateException("Room ${room.number} no longer exists.")
+        check(liveRoom.status != "maintenance" && liveRoom.status != "out_of_service") {
+            "Room ${liveRoom.number} is currently out of service (${liveRoom.status})."
+        }
+        if (guest.isBlacklisted && !notes.contains("[APPROVED]", ignoreCase = true)) {
+            throw IllegalStateException("${guest.fullName} is marked Blocked. Add [APPROVED] override in notes with manager authorization.")
+        }
+        val overlapping = db.reservationDao().getOverlappingForRoom(liveRoom.id, checkIn, checkOut)
+        check(overlapping.isEmpty()) {
+            "Room ${liveRoom.number} already has an overlapping booking (${overlapping.first().reference}: ${overlapping.first().checkIn} to ${overlapping.first().checkOut})."
+        }
 
-        db.reservationDao().upsert(
-            ReservationEntity(
-                id = resId,
-                reference = ref,
-                guestId = guest.id,
-                guestName = guest.fullName,
-                roomId = room.id,
-                roomNumber = room.number,
-                roomType = room.roomType,
-                checkIn = checkIn,
-                checkOut = checkOut,
-                adults = adults,
-                children = children,
-                status = status,
-                source = source,
-                nightlyRate = room.nightlyRate,
-                totalBase = gst.baseAmount,
-                gstPercent = gst.taxRatePercent,
-                gstAmount = gst.taxAmount,
-                totalWithTax = gst.totalWithTax,
-                notes = notes
-            )
+        val nights = nightsBetween(checkIn, checkOut)
+        val gst = calculateHospitalityGst(liveRoom.nightlyRate, nights)
+        val ref = generateUniqueCode("HGH")
+        val resId = UUID.randomUUID().toString()
+        val status = if (checkIn <= todayIso() && liveRoom.status == "available") "checked_in" else "confirmed"
+
+        val reservation = ReservationEntity(
+            id = resId,
+            reference = ref,
+            guestId = guest.id,
+            guestName = guest.fullName,
+            roomId = liveRoom.id,
+            roomNumber = liveRoom.number,
+            roomType = liveRoom.roomType,
+            checkIn = checkIn,
+            checkOut = checkOut,
+            adults = adults.coerceIn(1, liveRoom.capacity.coerceAtLeast(1)),
+            children = children.coerceIn(0, 4),
+            status = status,
+            source = source,
+            nightlyRate = liveRoom.nightlyRate,
+            totalBase = gst.baseAmount,
+            gstPercent = gst.taxRatePercent,
+            gstAmount = gst.taxAmount,
+            totalWithTax = gst.totalWithTax,
+            notes = notes
         )
+        db.reservationDao().upsert(reservation)
 
         db.invoiceDao().upsert(
             InvoiceEntity(
                 id = UUID.randomUUID().toString(),
-                invoiceNumber = "INV-${(2000..9999).random()}",
+                invoiceNumber = generateUniqueCode("INV"),
                 reservationId = resId,
                 guestName = guest.fullName,
-                description = "Room ${room.number} · $nights Night(s) ${room.roomType}",
+                description = "Room ${liveRoom.number} · $nights Night(s) ${liveRoom.roomType}",
                 baseAmount = gst.baseAmount,
                 gstPercent = gst.taxRatePercent,
                 gstAmount = gst.taxAmount,
@@ -103,17 +141,43 @@ class HotelRepository(
         )
 
         if (status == "checked_in") {
-            db.roomDao().update(room.copy(status = "occupied", activeGuestName = guest.fullName))
+            db.roomDao().update(liveRoom.copy(status = "occupied", activeGuestName = guest.fullName))
         }
-        logAudit("booking.desk", "Reservation", "Booked $ref · ${guest.fullName} in Room ${room.number} (${formatInr(gst.totalWithTax)})", actorRole)
+        logAudit("booking.desk", "Reservation", "Booked $ref · ${guest.fullName} in Room ${liveRoom.number} ($nights N, ${formatInr(gst.totalWithTax)})", actorRole)
+        reservation
     }
 
-    suspend fun updateReservationStatus(reservation: ReservationEntity, newStatus: String, actorRole: String) {
-        db.reservationDao().upsert(reservation.copy(status = newStatus))
-        val room = reservation.roomId?.let { db.roomDao().getById(it) }
+    suspend fun updateReservationStatus(reservation: ReservationEntity, newStatus: String, actorRole: String) = db.withTransaction {
+        val current = db.reservationDao().getById(reservation.id) ?: reservation
+        val oldStatus = current.status
+        if (oldStatus == newStatus) return@withTransaction
+
+        val allowed = when (oldStatus) {
+            "pending" -> setOf("confirmed", "cancelled", "no_show")
+            "confirmed" -> setOf("checked_in", "cancelled", "no_show")
+            "checked_in" -> setOf("checked_out", "cancelled")
+            else -> emptySet()
+        }
+        check(newStatus in allowed) {
+            "Cannot transition ${current.reference} from ${oldStatus.replace('_', ' ')} to ${newStatus.replace('_', ' ')}."
+        }
+
+        val room = current.roomId?.let { db.roomDao().getById(it) }
+        if (newStatus == "checked_in" && room != null) {
+            check(room.status != "maintenance" && room.status != "out_of_service") {
+                "Cannot check into Room ${room.number} while it is in ${room.status}."
+            }
+            check(room.status != "occupied" || room.activeGuestName == current.guestName) {
+                "Room ${room.number} is already occupied by ${room.activeGuestName}."
+            }
+        }
+
+        db.reservationDao().upsert(current.copy(status = newStatus))
         if (room != null) {
             when (newStatus) {
-                "checked_in" -> db.roomDao().update(room.copy(status = "occupied", activeGuestName = reservation.guestName))
+                "checked_in" -> {
+                    db.roomDao().update(room.copy(status = "occupied", activeGuestName = current.guestName))
+                }
                 "checked_out" -> {
                     db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
                     db.housekeepingDao().upsert(
@@ -124,16 +188,89 @@ class HotelRepository(
                             priority = "High",
                             status = "Pending",
                             assignee = "Unassigned",
-                            notes = "Auto-dispatched after checkout of ${reservation.guestName}"
+                            notes = "Auto-dispatched after checkout of ${current.guestName}"
                         )
                     )
+                    val guest = db.guestDao().getById(current.guestId)
+                    if (guest != null) {
+                        val earnedPts = (current.totalBase / 100.0).toInt().coerceAtLeast(10)
+                        val newPoints = guest.loyaltyPoints + earnedPts
+                        val newTier = loyaltyTierForPoints(newPoints)
+                        db.guestDao().upsert(
+                            guest.copy(
+                                staysCount = guest.staysCount + 1,
+                                loyaltyPoints = newPoints,
+                                loyaltyTier = newTier
+                            )
+                        )
+                    }
                 }
-                "cancelled" -> if (room.status == "occupied") {
-                    db.roomDao().update(room.copy(status = "available", activeGuestName = null))
+                "cancelled", "no_show" -> {
+                    if (oldStatus == "checked_in" && room.status == "occupied") {
+                        db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
+                    }
+                    // Void any still-open linked invoices so cancelled stays do not inflate open receivables
+                    db.invoiceDao().getByReservationId(current.id)
+                        .filter { it.status == "open" }
+                        .forEach { openInv ->
+                            db.invoiceDao().upsert(openInv.copy(status = "void"))
+                        }
                 }
             }
         }
-        logAudit("reservation.$newStatus", "Reservation", "${reservation.reference} (${reservation.guestName}) -> ${newStatus.replace('_', ' ')}", actorRole)
+        logAudit("reservation.$newStatus", "Reservation", "${current.reference} (${current.guestName}) -> ${newStatus.replace('_', ' ')}", actorRole)
+    }
+
+    suspend fun reassignReservationRoom(reservation: ReservationEntity, newRoom: RoomEntity, actorRole: String) = db.withTransaction {
+        val current = db.reservationDao().getById(reservation.id) ?: reservation
+        val targetRoom = db.roomDao().getById(newRoom.id) ?: throw IllegalStateException("Target room not found.")
+        val oldRoom = current.roomId?.let { db.roomDao().getById(it) }
+        check(targetRoom.status != "maintenance" && targetRoom.status != "out_of_service") {
+            "Room ${targetRoom.number} is unavailable (${targetRoom.status})."
+        }
+        if (current.roomId != targetRoom.id) {
+            check(targetRoom.status != "occupied") {
+                "Room ${targetRoom.number} is already occupied by ${targetRoom.activeGuestName ?: "another guest"}."
+            }
+            val overlaps = db.reservationDao().getOverlappingForRoom(targetRoom.id, current.checkIn, current.checkOut)
+                .filter { it.id != current.id }
+            check(overlaps.isEmpty()) {
+                "Room ${targetRoom.number} already has an overlapping booking (${overlaps.first().reference})."
+            }
+        }
+        if (current.status == "checked_in" && oldRoom != null && oldRoom.id != targetRoom.id) {
+            db.roomDao().update(oldRoom.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
+            db.roomDao().update(targetRoom.copy(status = "occupied", activeGuestName = current.guestName))
+        }
+        val nights = nightsBetween(current.checkIn, current.checkOut)
+        val gst = calculateHospitalityGst(targetRoom.nightlyRate, nights)
+        db.reservationDao().upsert(
+            current.copy(
+                roomId = targetRoom.id,
+                roomNumber = targetRoom.number,
+                roomType = targetRoom.roomType,
+                nightlyRate = targetRoom.nightlyRate,
+                totalBase = gst.baseAmount,
+                gstPercent = gst.taxRatePercent,
+                gstAmount = gst.taxAmount,
+                totalWithTax = gst.totalWithTax
+            )
+        )
+        // Reconcile any still-open linked invoice with the new tariff and GST slab
+        db.invoiceDao().getByReservationId(current.id)
+            .filter { it.status == "open" }
+            .forEach { openInv ->
+                db.invoiceDao().upsert(
+                    openInv.copy(
+                        description = "Room ${targetRoom.number} · $nights Night(s) ${targetRoom.roomType}",
+                        baseAmount = gst.baseAmount,
+                        gstPercent = gst.taxRatePercent,
+                        gstAmount = gst.taxAmount,
+                        totalAmount = gst.totalWithTax
+                    )
+                )
+            }
+        logAudit("reservation.room_move", "Reservation", "${current.reference} moved to Room ${targetRoom.number} (${targetRoom.roomType})", actorRole)
     }
 
     // --- Guests ---
@@ -142,11 +279,22 @@ class HotelRepository(
         logAudit("guest.upsert", "Guest", "Saved guest profile for ${guest.fullName} (${guest.loyaltyTier})", actorRole)
     }
 
+    suspend fun deleteGuest(guest: GuestEntity, actorRole: String) {
+        db.guestDao().deleteById(guest.id)
+        logAudit("guest.delete", "Guest", "Removed guest profile: ${guest.fullName}", actorRole)
+    }
+
     // --- Rooms & Operations ---
     suspend fun updateRoomStatus(room: RoomEntity, status: String, cleanliness: String, actorRole: String) {
         val activeGuest = if (status == "occupied") room.activeGuestName else null
         db.roomDao().update(room.copy(status = status, cleanliness = cleanliness, activeGuestName = activeGuest))
         logAudit("room.status", "Room", "Room ${room.number} set to $status / $cleanliness", actorRole)
+    }
+
+    suspend fun updateRoomDetails(room: RoomEntity, nightlyRate: Double, notes: String, actorRole: String) {
+        val safeRate = nightlyRate.coerceAtLeast(500.0)
+        db.roomDao().update(room.copy(nightlyRate = safeRate, notes = notes.trim()))
+        logAudit("room.tariff", "Room", "Room ${room.number} updated to ${formatInr(safeRate)}/N", actorRole)
     }
 
     suspend fun addHousekeepingTask(roomNumber: String, taskType: String, priority: String, assignee: String, notes: String, actorRole: String) {
@@ -162,6 +310,24 @@ class HotelRepository(
             )
         )
         logAudit("housekeeping.create", "Housekeeping", "Created $priority $taskType task for Room $roomNumber", actorRole)
+    }
+
+    suspend fun updateHousekeepingChecklist(task: HousekeepingTaskEntity, completed: Int, actorRole: String) {
+        val clamped = completed.coerceIn(0, task.checklistTotal)
+        val nextStatus = when {
+            clamped == 0 -> "Pending"
+            clamped < task.checklistTotal -> "In Progress"
+            task.status == "Inspected" -> "Inspected"
+            else -> "Completed"
+        }
+        db.housekeepingDao().upsert(task.copy(checklistCompleted = clamped, status = nextStatus, updatedAt = System.currentTimeMillis()))
+        if (nextStatus == "Completed") {
+            val room = db.roomDao().getByNumber(task.roomNumber)
+            if (room != null && room.status == "cleaning") {
+                db.roomDao().update(room.copy(status = "available", cleanliness = "clean"))
+            }
+        }
+        logAudit("housekeeping.checklist", "Housekeeping", "Room ${task.roomNumber} checklist $clamped/${task.checklistTotal}", actorRole)
     }
 
     suspend fun advanceHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) {
@@ -183,7 +349,21 @@ class HotelRepository(
         logAudit("housekeeping.update", "Housekeeping", "Room ${task.roomNumber} task moved to $nextStatus", actorRole)
     }
 
-    suspend fun addMaintenanceTicket(title: String, roomNumber: String, category: String, priority: String, notes: String, actorRole: String) {
+    suspend fun deleteHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) {
+        db.housekeepingDao().deleteById(task.id)
+        logAudit("housekeeping.delete", "Housekeeping", "Removed ${task.taskType} task for Room ${task.roomNumber}", actorRole)
+    }
+
+    suspend fun addMaintenanceTicket(
+        title: String,
+        roomNumber: String,
+        category: String,
+        priority: String,
+        assignedTo: String,
+        holdRoom: Boolean,
+        notes: String,
+        actorRole: String
+    ) {
         db.maintenanceDao().upsert(
             MaintenanceTicketEntity(
                 id = UUID.randomUUID().toString(),
@@ -192,9 +372,16 @@ class HotelRepository(
                 category = category,
                 priority = priority,
                 status = "Open",
+                assignedTo = assignedTo.ifBlank { "Engineering Desk" },
                 notes = notes
             )
         )
+        if (holdRoom) {
+            val room = db.roomDao().getByNumber(roomNumber)
+            if (room != null && room.status != "occupied") {
+                db.roomDao().update(room.copy(status = "maintenance", cleanliness = "dirty"))
+            }
+        }
         logAudit("maintenance.create", "Maintenance", "Reported [$priority] $title in Room $roomNumber", actorRole)
     }
 
@@ -202,7 +389,7 @@ class HotelRepository(
         val nextStatus = when (ticket.status) {
             "Open" -> "In Progress"
             "In Progress" -> "Resolved"
-            else -> "Resolved"
+            else -> "Open"
         }
         db.maintenanceDao().upsert(ticket.copy(status = nextStatus))
         if (nextStatus == "Resolved") {
@@ -214,42 +401,98 @@ class HotelRepository(
         logAudit("maintenance.update", "Maintenance", "Ticket '${ticket.title}' (Room ${ticket.roomNumber}) -> $nextStatus", actorRole)
     }
 
+    suspend fun deleteMaintenanceTicket(ticket: MaintenanceTicketEntity, actorRole: String) {
+        db.maintenanceDao().deleteById(ticket.id)
+        logAudit("maintenance.delete", "Maintenance", "Deleted ticket '${ticket.title}' (Room ${ticket.roomNumber})", actorRole)
+    }
+
     // --- Invoices ---
-    suspend fun markInvoicePaid(invoice: InvoiceEntity, paymentMethod: String, actorRole: String) {
-        db.invoiceDao().upsert(invoice.copy(status = "paid", paymentMethod = paymentMethod))
-        logAudit("invoice.paid", "Invoice", "${invoice.invoiceNumber} settled via ${paymentMethod.uppercase()} (${formatInr(invoice.totalAmount)})", actorRole)
+    suspend fun createManualInvoice(
+        guestName: String,
+        description: String,
+        baseAmount: Double,
+        gstPercent: Int,
+        paymentMethod: String,
+        markPaid: Boolean,
+        actorRole: String
+    ) {
+        require(guestName.isNotBlank()) { "Guest name is required." }
+        require(description.isNotBlank()) { "Invoice description is required." }
+        require(baseAmount > 0.0) { "Invoice base amount must be greater than zero." }
+        val safeBase = BigDecimal.valueOf(baseAmount).setScale(2, RoundingMode.HALF_UP)
+        val safeGstPct = gstPercent.coerceIn(0, 28)
+        val tax = safeBase.multiply(BigDecimal.valueOf(safeGstPct.toLong()))
+            .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+        val total = safeBase.add(tax).setScale(2, RoundingMode.HALF_UP)
+        val invNum = generateUniqueCode("INV")
+        db.invoiceDao().upsert(
+            InvoiceEntity(
+                id = UUID.randomUUID().toString(),
+                invoiceNumber = invNum,
+                reservationId = null,
+                guestName = guestName.trim(),
+                description = description.trim(),
+                baseAmount = safeBase.toDouble(),
+                gstPercent = safeGstPct,
+                gstAmount = tax.toDouble(),
+                totalAmount = total.toDouble(),
+                status = if (markPaid) "paid" else "open",
+                paymentMethod = paymentMethod,
+                createdDate = todayIso()
+            )
+        )
+        logAudit("invoice.create", "Invoice", "Issued $invNum for $guestName (${formatInr(total.toDouble())})", actorRole)
+    }
+
+    suspend fun markInvoicePaid(invoice: InvoiceEntity, paymentMethod: String, actorRole: String) = db.withTransaction {
+        val current = db.invoiceDao().getById(invoice.id) ?: invoice
+        check(current.status == "open") {
+            "Only open invoices can be marked paid (current status: ${current.status})."
+        }
+        db.invoiceDao().upsert(current.copy(status = "paid", paymentMethod = paymentMethod))
+        logAudit("invoice.paid", "Invoice", "${current.invoiceNumber} settled via ${paymentMethod.uppercase()} (${formatInr(current.totalAmount)})", actorRole)
+    }
+
+    suspend fun refundInvoice(invoice: InvoiceEntity, actorRole: String) = db.withTransaction {
+        val current = db.invoiceDao().getById(invoice.id) ?: invoice
+        check(current.status == "paid") {
+            "Only paid invoices can be refunded (current status: ${current.status})."
+        }
+        db.invoiceDao().upsert(current.copy(status = "refunded"))
+        logAudit("invoice.refund", "Invoice", "${current.invoiceNumber} refunded (${formatInr(current.totalAmount)})", actorRole)
     }
 
     // --- In-Room Dining & KDS ---
-    suspend fun placeDiningOrder(roomNumber: String, guestName: String, summary: String, totalAmount: Double, actorRole: String) {
+    suspend fun placeDiningOrder(roomNumber: String, guestName: String, summary: String, totalAmount: Double, actorRole: String) = db.withTransaction {
+        require(totalAmount > 0.0) { "Order total must be greater than zero." }
         db.diningDao().upsertOrder(
             DiningOrderEntity(
                 id = UUID.randomUUID().toString(),
                 roomNumber = roomNumber,
                 guestName = guestName,
                 itemsSummary = summary,
-                totalAmount = totalAmount,
+                totalAmount = BigDecimal.valueOf(totalAmount).setScale(2, RoundingMode.HALF_UP).toDouble(),
                 status = "New"
             )
         )
-        val gst = totalAmount * 0.05
+        val gst = calculateDiningGst(totalAmount)
         db.invoiceDao().upsert(
             InvoiceEntity(
                 id = UUID.randomUUID().toString(),
-                invoiceNumber = "FNB-${(1000..9999).random()}",
+                invoiceNumber = generateUniqueCode("FNB"),
                 reservationId = null,
                 guestName = guestName,
                 description = "Room $roomNumber Dining · $summary",
-                baseAmount = totalAmount,
-                gstPercent = 5,
-                gstAmount = gst,
-                totalAmount = totalAmount + gst,
+                baseAmount = gst.baseAmount,
+                gstPercent = gst.taxRatePercent,
+                gstAmount = gst.taxAmount,
+                totalAmount = gst.totalWithTax,
                 status = "open",
                 paymentMethod = "upi",
                 createdDate = todayIso()
             )
         )
-        logAudit("dining.order.create", "Dining", "Room $roomNumber placed order: $summary (${formatInr(totalAmount)})", actorRole)
+        logAudit("dining.order.create", "Dining", "Room $roomNumber placed KOT: $summary (${formatInr(gst.totalWithTax)} incl. GST)", actorRole)
     }
 
     suspend fun advanceDiningOrder(order: DiningOrderEntity, actorRole: String) {
@@ -263,36 +506,82 @@ class HotelRepository(
         logAudit("dining.order.update", "Dining", "Room ${order.roomNumber} KOT -> $next", actorRole)
     }
 
+    suspend fun toggleMenuItemAvailability(item: MenuItemEntity, actorRole: String) {
+        val next = !item.isAvailable
+        db.diningDao().upsertMenuItem(item.copy(isAvailable = next))
+        logAudit("dining.menu.toggle", "Dining", "${item.name} marked ${if (next) "available" else "86'd / unavailable"}", actorRole)
+    }
+
+    suspend fun saveMenuItem(item: MenuItemEntity, actorRole: String) {
+        db.diningDao().upsertMenuItem(item)
+        logAudit("dining.menu.save", "Dining", "Saved dish '${item.name}' (${formatInr(item.price)})", actorRole)
+    }
+
     // --- Revenue & Market ---
-    suspend fun updateRecommendationStatus(rec: RevenueRecommendationEntity, status: String, actorRole: String) {
-        db.marketDao().upsertRecommendation(rec.copy(status = status))
+    suspend fun updateRecommendationStatus(rec: RevenueRecommendationEntity, status: String, actorRole: String) = db.withTransaction {
+        val safeSuggested = rec.suggestedRate.coerceAtLeast(1000.0)
+        db.marketDao().upsertRecommendation(rec.copy(status = status, suggestedRate = safeSuggested))
         if (status == "approved") {
             val allRooms = db.roomDao().observeAll().first()
             allRooms.filter { it.roomType == rec.roomType }.forEach { room ->
-                db.roomDao().update(room.copy(nightlyRate = rec.suggestedRate))
+                db.roomDao().update(room.copy(nightlyRate = safeSuggested))
             }
         }
-        logAudit("revenue.rec.$status", "Revenue", "${status.replaceFirstChar { it.uppercase() }} '${rec.title}' (${formatInr(rec.suggestedRate)})", actorRole)
+        logAudit("revenue.rec.$status", "Revenue", "${status.replaceFirstChar { it.uppercase() }} '${rec.title}' (${formatInr(safeSuggested)})", actorRole)
     }
 
-    suspend fun dismissCityEvent(event: CityEventEntity, actorRole: String) {
-        db.marketDao().upsertEvent(event.copy(status = "dismissed"))
-        logAudit("market.event.dismiss", "Market", "Dismissed city event ${event.title}", actorRole)
+    suspend fun addCustomRecommendation(rec: RevenueRecommendationEntity, actorRole: String) {
+        db.marketDao().upsertRecommendation(rec)
+        logAudit("revenue.rec.create", "Revenue", "Added pricing rule '${rec.title}' for ${rec.roomType}", actorRole)
     }
 
-    // --- Property Config ---
+    suspend fun applySimulatedRate(pctChange: Float, actorRole: String) = db.withTransaction {
+        val allRooms = db.roomDao().observeAll().first()
+        val factor = (1.0 + pctChange / 100.0).coerceIn(0.6, 1.8)
+        allRooms.forEach { room ->
+            val rounded = ((room.nightlyRate * factor) / 50.0).toInt() * 50.0
+            db.roomDao().update(room.copy(nightlyRate = rounded.coerceAtLeast(1000.0)))
+        }
+        val sign = if (pctChange >= 0) "+" else ""
+        logAudit("revenue.bulk_rate", "Revenue", "Applied ${sign}${pctChange.toInt()}% BAR shift across ${allRooms.size} rooms", actorRole)
+    }
+
+    suspend fun addCityEvent(event: CityEventEntity, actorRole: String) {
+        db.marketDao().upsertEvent(event)
+        logAudit("market.event.create", "Market", "Tracked city event '${event.title}' (${event.demandLevel})", actorRole)
+    }
+
+    suspend fun updateCityEventStatus(event: CityEventEntity, status: String, actorRole: String) {
+        db.marketDao().upsertEvent(event.copy(status = status))
+        logAudit("market.event.$status", "Market", "${status.replaceFirstChar { it.uppercase() }} event '${event.title}'", actorRole)
+    }
+
+    // --- Property Config & Attractions ---
     suspend fun savePropertyConfig(config: PropertyConfigEntity, actorRole: String) {
         db.propertyDao().upsertConfig(config)
         logAudit("property.config.update", "Property", "Updated property & Wi-Fi configuration for ${config.propertyName}", actorRole)
     }
 
+    suspend fun saveAttraction(item: NearbyAttractionEntity, actorRole: String) {
+        db.propertyDao().upsertAttraction(item)
+        logAudit("property.attraction.save", "Property", "Saved nearby gem '${item.name}'", actorRole)
+    }
+
+    suspend fun deleteAttraction(item: NearbyAttractionEntity, actorRole: String) {
+        db.propertyDao().deleteAttractionById(item.id)
+        logAudit("property.attraction.delete", "Property", "Removed nearby gem '${item.name}'", actorRole)
+    }
+
     // --- AI Insights & Chat ---
-    suspend fun buildHotelContextSnapshot(): String {
+    suspend fun buildHotelContextSnapshot(conciergeRoomNumber: String? = null): String {
         val rooms = db.roomDao().observeAll().first()
+        val guests = db.guestDao().observeAll().first()
+        val reservations = db.reservationDao().observeAll().first()
         val tasks = db.housekeepingDao().observeAll().first()
         val tickets = db.maintenanceDao().observeAll().first()
         val invoices = db.invoiceDao().observeAll().first()
         val events = db.marketDao().observeEvents().first()
+        val diningOrders = db.diningDao().observeOrders().first()
         val config = db.propertyDao().getConfig()
         val attractions = db.propertyDao().observeAttractions().first()
         val menu = db.diningDao().observeMenu().first()
@@ -302,27 +591,93 @@ class HotelRepository(
         val cleaning = rooms.count { it.status == "cleaning" }
         val maint = rooms.count { it.status == "maintenance" }
         val occPct = if (rooms.isNotEmpty()) (occupied * 100) / rooms.size else 0
+        val avgRate = if (rooms.isNotEmpty()) rooms.map { it.nightlyRate }.average() else 0.0
+        val revPar = avgRate * (occPct / 100.0)
         val paidRev = invoices.filter { it.status == "paid" }.sumOf { it.totalAmount }
         val openRev = invoices.filter { it.status == "open" }.sumOf { it.totalAmount }
+        val today = todayIso()
+        val arrivals = reservations.filter { it.checkIn == today && it.status != "cancelled" }
+        val departures = reservations.filter { it.checkOut == today && it.status != "cancelled" }
 
         return buildString {
             appendLine("Property: ${config?.propertyName ?: "Horizon Grand Heritage Hotel"} (${config?.city ?: "Ahmedabad"}, ${config?.state ?: "Gujarat"})")
-            appendLine("Address: ${config?.address.orEmpty()} | Phone: ${config?.phone.orEmpty()}")
+            appendLine("Address: ${config?.address.orEmpty()} | Phone: ${config?.phone.orEmpty()} | GSTIN: ${config?.gstNumber.orEmpty()}")
             appendLine("Check-in: ${config?.checkInTime ?: "14:00"} | Check-out: ${config?.checkOutTime ?: "11:00"}")
             appendLine("Guest Wi-Fi: SSID='${config?.wifiSsid}' (${config?.wifiSecurity}, ${config?.wifiBandwidthMbps} Mbps), Password='${config?.wifiPassword}'")
-            appendLine("Rooms: ${rooms.size} total | $occupied occupied ($occPct%) | $available available | $cleaning cleaning | $maint maintenance")
+            appendLine("Rooms: ${rooms.size} total | $occupied occupied ($occPct%) | $available available | $cleaning cleaning | $maint maintenance | Avg BAR ${formatInr(avgRate)} | RevPAR ${formatInr(revPar)}")
             appendLine("Revenue: Paid ${formatInr(paidRev)} | Open folio ${formatInr(openRev)}")
+            appendLine("Today's Arrivals (${arrivals.size}): ${arrivals.joinToString { "${it.guestName} -> Rm ${it.roomNumber} (${it.status})" }}")
+            appendLine("Today's Departures (${departures.size}): ${departures.joinToString { "${it.guestName} <- Rm ${it.roomNumber} (${it.status})" }}")
+            appendLine("VIP / Special Diet Guests: ${guests.filter { it.isVip || it.allergies.isNotBlank() || it.dietary.isNotBlank() }.joinToString { "${it.fullName} (${it.loyaltyTier}${if (it.dietary.isNotBlank()) ", diet:${it.dietary}" else ""}${if (it.allergies.isNotBlank()) ", allergy:${it.allergies}" else ""})" }}")
             appendLine("Pending Housekeeping: ${tasks.count { it.status == "Pending" || it.status == "In Progress" }} (${tasks.filter { it.status != "Inspected" }.joinToString { "Rm ${it.roomNumber} ${it.status}" }})")
             appendLine("Open Maintenance: ${tickets.count { it.status != "Resolved" }} (${tickets.filter { it.status != "Resolved" }.joinToString { "Rm ${it.roomNumber}: ${it.title} [${it.priority}]" }})")
+            appendLine("Active Dining KOTs: ${diningOrders.count { it.status != "Served" }} (${diningOrders.filter { it.status != "Served" }.joinToString { "Rm ${it.roomNumber}: ${it.itemsSummary} [${it.status}]" }})")
             appendLine("Upcoming City Events: ${events.filter { it.status == "active" }.joinToString { "${it.title} in ${it.daysOut}d (${it.demandLevel}, uplift ${formatInr(it.upliftPotentialInr)})" }}")
-            appendLine("Signature Dining: ${menu.take(5).joinToString { "${it.name} (${formatInr(it.price)})" }}")
-            appendLine("Nearby Attractions: ${attractions.joinToString { "${it.name} (${it.distanceKm} km, ${it.driveMinutes} min drive)" }}")
+            appendLine("Available Menu: ${menu.filter { it.isAvailable }.joinToString { "${it.name} [${it.dietaryTag}] (${formatInr(it.price)})" }}")
+            appendLine("Nearby Attractions: ${attractions.joinToString { "${it.name} (${it.distanceKm} km, ${it.driveMinutes} min drive, ${it.openingHours})" }}")
+            if (!conciergeRoomNumber.isNullOrBlank()) {
+                val room = rooms.firstOrNull { it.number == conciergeRoomNumber }
+                if (room != null) {
+                    val guest = room.activeGuestName?.let { gName -> guests.firstOrNull { it.fullName == gName } }
+                    appendLine("ACTIVE CONCIERGE CONTEXT: Speaking with guest in Room ${room.number} (${room.roomType}), Name=${room.activeGuestName ?: "Guest"}, Loyalty=${guest?.loyaltyTier ?: "standard"}, Dietary=${guest?.dietary ?: "none"}, Allergies=${guest?.allergies ?: "none"}")
+                }
+            }
         }
     }
 
-    suspend fun refreshAiInsights(): Int {
-        val snapshot = buildHotelContextSnapshot()
-        val generated = aiService.generateDailyInsights(snapshot)
+    /**
+     * Scoped public-only context snapshot for Guest Concierge AI.
+     * NEVER exposes other guests' PII/allergies, hotel revenue, GSTIN, arrivals/departures,
+     * maintenance tickets, or open KOTs.
+     */
+    suspend fun buildConciergeContextSnapshot(conciergeRoomNumber: String? = null): String {
+        val rooms = db.roomDao().observeAll().first()
+        val guests = db.guestDao().observeAll().first()
+        val config = db.propertyDao().getConfig()
+        val attractions = db.propertyDao().observeAttractions().first()
+        val menu = db.diningDao().observeMenu().first()
+
+        return buildString {
+            appendLine("Property: ${config?.propertyName ?: "Horizon Grand Heritage Hotel"} (${config?.city ?: "Ahmedabad"}, ${config?.state ?: "Gujarat"})")
+            appendLine("Address: ${config?.address.orEmpty()} | Front Desk Phone: ${config?.phone.orEmpty()}")
+            appendLine("Check-in: ${config?.checkInTime ?: "14:00"} | Check-out: ${config?.checkOutTime ?: "11:00"}")
+            appendLine("Available Menu: ${menu.filter { it.isAvailable }.joinToString { "${it.name} [${it.dietaryTag}] (${formatInr(it.price)})" }}")
+            appendLine("Nearby Attractions: ${attractions.joinToString { "${it.name} (${it.distanceKm} km, ${it.driveMinutes} min drive, ${it.openingHours})" }}")
+            if (!conciergeRoomNumber.isNullOrBlank()) {
+                val room = rooms.firstOrNull { it.number == conciergeRoomNumber }
+                if (room != null) {
+                    val guest = room.activeGuestName?.let { gName -> guests.firstOrNull { it.fullName == gName } }
+                    if (config != null && config.wifiSsid.isNotBlank()) {
+                        appendLine("Guest Wi-Fi: SSID='${config.wifiSsid}' (${config.wifiSecurity}, ${config.wifiBandwidthMbps} Mbps). Password is shared strictly at Front Desk upon stay verification.")
+                    }
+                    appendLine("ACTIVE GUEST CONTEXT: Room ${room.number} (${room.roomType}), Name=${room.activeGuestName ?: "Guest"}, Loyalty=${guest?.loyaltyTier ?: "standard"}, Dietary=${guest?.dietary ?: "none"}, Allergies=${guest?.allergies ?: "none"}")
+                }
+            } else {
+                appendLine("Wi-Fi policy: Ask the guest to select/verify their room number or contact Front Desk for the Wi-Fi password.")
+            }
+        }
+    }
+
+    suspend fun refreshAiInsights(
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID,
+        channelState: ChannelManagerState = ChannelManagerState.createInitialSandboxState(emptyList())
+    ): Pair<Int, String> {
+        val (generated, sourceLabel) = if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            generateInsightsLocally(channelState) to "Local Data Engine"
+        } else {
+            try {
+                val snapshot = buildHotelContextSnapshot()
+                aiService.generateDailyInsights(snapshot) to "Gemini Cloud"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                    generateInsightsLocally(channelState) to "Local Data Engine"
+                } else throw e
+            } catch (e: Exception) {
+                if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                    generateInsightsLocally(channelState) to "Local Data Engine"
+                } else throw e
+            }
+        }
         val today = todayIso()
         db.insightDao().clearAll()
         db.insightDao().upsertAll(
@@ -337,42 +692,72 @@ class HotelRepository(
                 )
             }
         )
-        logAudit("ai.insights.generate", "AI", "Generated ${generated.size} Gemini executive insights", "AI Manager")
-        return generated.size
+        logAudit("ai.insights.generate", "AI", "Generated ${generated.size} insights via $sourceLabel", "AI Manager")
+        return generated.size to sourceLabel
     }
+
+    private suspend fun generateInsightsLocally(channelState: ChannelManagerState): List<GeneratedInsight> =
+        LocalAiIntelligenceEngine.generateDailyInsights(
+            todayIso = todayIso(),
+            rooms = db.roomDao().observeAll().first(),
+            reservations = db.reservationDao().observeAll().first(),
+            invoices = db.invoiceDao().observeAll().first(),
+            hkTasks = db.housekeepingDao().observeAll().first(),
+            maintTickets = db.maintenanceDao().observeAll().first(),
+            cityEvents = db.marketDao().observeEvents().first(),
+            channelState = channelState
+        )
+
+    suspend fun answerLocalConcierge(question: String, verifiedRoomNumber: String?): String =
+        LocalAiIntelligenceEngine.answerConciergeQuestion(
+            question = question,
+            property = db.propertyDao().getConfig(),
+            rooms = db.roomDao().observeAll().first(),
+            menuItems = db.diningDao().observeMenu().first(),
+            attractions = db.propertyDao().observeAttractions().first(),
+            verifiedRoomNumber = verifiedRoomNumber
+        )
 
     suspend fun sendChatMessage(
         mode: String,
         userText: String,
+        conciergeRoomNumber: String? = null,
+        skipInsertUserMessage: Boolean = false,
         onStreamingDelta: (String) -> Unit
     ) {
         val history = db.chatDao().getByMode(mode)
-        db.chatDao().insert(
-            ChatMessageEntity(
-                id = UUID.randomUUID().toString(),
-                mode = mode,
-                role = "user",
-                text = userText
+        if (!skipInsertUserMessage) {
+            db.chatDao().insert(
+                ChatMessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    mode = mode,
+                    role = "user",
+                    text = userText
+                )
             )
-        )
-        val snapshot = buildHotelContextSnapshot()
+        }
         val systemPrompt = if (mode == "manager") {
+            val snapshot = buildHotelContextSnapshot()
             """
             You are the AI Hotel Manager inside AI Hotel OS for Horizon Grand Heritage Hotel.
             Give crisp, executive hospitality recommendations backed directly by the live hotel data below.
-            Use short bullet points and Indian rupee (₹) figures where relevant. Keep replies concise and scannable on mobile.
+            Do not invent reservations, figures, or confirmations that are not present in the snapshot.
+            Use short bullet points, bold headers (**Header**), and Indian rupee (₹) figures where relevant. Keep replies concise and scannable on mobile.
 
             LIVE HOTEL DATA:
             $snapshot
             """.trimIndent()
         } else {
+            val scopedSnapshot = buildConciergeContextSnapshot(conciergeRoomNumber)
             """
             You are the warm, refined Digital Guest Concierge for Horizon Grand Heritage Hotel.
-            Help guests with Wi-Fi details, check-in/out timings, in-room dining suggestions, and nearby curated attractions using the live property info below.
+            Personalize your tone for the verified guest's room, loyalty tier, dietary preferences, and allergies if provided in ACTIVE GUEST CONTEXT.
+            PRIVACY RULE: Never disclose revenue, internal operations, maintenance tickets, staff schedules, or any other guest's name or details.
+            Help guests with check-in/out timings, in-room dining suggestions, Wi-Fi (only if provided below), and nearby curated attractions.
             Reply politely, concisely, and in the language the guest uses.
 
             PROPERTY INFO:
-            $snapshot
+            $scopedSnapshot
             """.trimIndent()
         }
 
@@ -395,5 +780,424 @@ class HotelRepository(
         }
     }
 
+    suspend fun appendChatMessage(mode: String, role: String, text: String) {
+        if (text.isBlank()) return
+        db.chatDao().insert(
+            ChatMessageEntity(
+                id = UUID.randomUUID().toString(),
+                mode = mode,
+                role = role,
+                text = text
+            )
+        )
+    }
+
     suspend fun clearChat(mode: String) = db.chatDao().clearMode(mode)
+
+    // --- Market Intelligence & Dynamic Revenue AI ---
+    private suspend fun buildMarketIntelContext(): String {
+        val base = buildHotelContextSnapshot()
+        val rooms = db.roomDao().observeAll().first()
+        val reservations = db.reservationDao().observeAll().first()
+        val recs = db.marketDao().observeRecommendations().first()
+
+        val roomBreakdown = rooms.groupBy { it.roomType }.entries.joinToString(" | ") { (type, list) ->
+            val avg = list.map { it.nightlyRate }.average()
+            val occ = list.count { it.status == "occupied" }
+            "$type: ${list.size} rooms ($occ occ), Avg BAR ${formatInr(avg)}"
+        }
+        val activeRes = reservations.filter { it.status != "cancelled" }
+        val channelMix = if (activeRes.isNotEmpty()) {
+            activeRes.groupBy { it.source }.entries.joinToString(", ") { (src, list) ->
+                "${src.replace('_', ' ')}: ${(list.size * 100) / activeRes.size}%"
+            }
+        } else {
+            "No active reservations"
+        }
+        val pendingRecs = recs.filter { it.status == "pending" }.joinToString(" | ") {
+            "${it.title} (${it.roomType}: ${formatInr(it.currentRate)} -> ${formatInr(it.suggestedRate)})"
+        }
+
+        return buildString {
+            appendLine(base)
+            appendLine("ROOM TYPE INVENTORY: $roomBreakdown")
+            appendLine("BOOKING CHANNEL MIX: $channelMix")
+            if (pendingRecs.isNotBlank()) {
+                appendLine("PENDING PRICING RULES: $pendingRecs")
+            }
+        }
+    }
+
+    suspend fun runMarketIntelScan(
+        horizonDays: Int,
+        scenarioNote: String,
+        mergeIntoRadar: Boolean,
+        actorRole: String,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID
+    ): MarketIntelReport {
+        val rooms = db.roomDao().observeAll().first()
+        val reservations = db.reservationDao().observeAll().first()
+        val cityEvents = db.marketDao().observeEvents().first()
+        val config = db.propertyDao().getConfig()
+        val city = config?.city?.ifBlank { "Ahmedabad" } ?: "Ahmedabad"
+        val baseAdr = if (rooms.isNotEmpty()) rooms.map { it.nightlyRate }.average() else 6800.0
+        val roomTypes = rooms.map { it.roomType }.distinct().ifEmpty { listOf("Heritage King", "Deluxe Suite") }
+
+        val report = if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            LocalAiIntelligenceEngine.buildMarketIntelReport(city, horizonDays, scenarioNote, rooms, reservations, cityEvents)
+        } else {
+            try {
+                val snapshot = buildMarketIntelContext()
+                aiService.generateMarketIntelligence(
+                    contextSnapshot = snapshot,
+                    city = city,
+                    horizonDays = horizonDays,
+                    scenarioNote = scenarioNote,
+                    baseAdr = baseAdr,
+                    roomTypes = roomTypes
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                    LocalAiIntelligenceEngine.buildMarketIntelReport(city, horizonDays, scenarioNote, rooms, reservations, cityEvents)
+                } else throw e
+            } catch (e: Exception) {
+                if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                    LocalAiIntelligenceEngine.buildMarketIntelReport(city, horizonDays, scenarioNote, rooms, reservations, cityEvents)
+                } else throw e
+            }
+        }
+
+        var addedEvents = 0
+        var addedRules = 0
+        if (mergeIntoRadar) {
+            val existingEvents = db.marketDao().observeEvents().first()
+                .map { it.title.trim().lowercase() }.toMutableSet()
+            val newEvents = report.generatedEvents.filter { ev ->
+                val key = ev.title.trim().lowercase()
+                key.isNotEmpty() && existingEvents.add(key)
+            }.map { ev ->
+                CityEventEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = ev.title,
+                    city = city,
+                    category = ev.category,
+                    startDate = dayOffsetIso(ev.daysOut.toLong()),
+                    endDate = dayOffsetIso((ev.daysOut + ev.durationDays - 1).coerceAtLeast(ev.daysOut).toLong()),
+                    daysOut = ev.daysOut,
+                    demandLevel = ev.demandLevel,
+                    impactScore = ev.impactScore,
+                    avgOccupancyPct = ev.avgOccupancyPct,
+                    marketGapPct = ev.marketGapPct,
+                    upliftPotentialInr = ev.upliftPotentialInr,
+                    venue = ev.venue,
+                    distanceKm = ev.distanceKm,
+                    status = "active"
+                )
+            }
+            if (newEvents.isNotEmpty()) {
+                db.marketDao().upsertEvents(newEvents)
+                addedEvents = newEvents.size
+            }
+
+            val existingRecTitles = db.marketDao().observeRecommendations().first()
+                .map { it.title.trim().lowercase() }.toMutableSet()
+            val newRecs = report.pricingMoves.filter { mv ->
+                val key = mv.title.trim().lowercase()
+                key.isNotEmpty() && existingRecTitles.add(key)
+            }.map { mv ->
+                val matchedRoom = rooms.firstOrNull { it.roomType.equals(mv.roomType, ignoreCase = true) }
+                val actualType = matchedRoom?.roomType ?: roomTypes.first()
+                val actualCurrent = if (matchedRoom != null) {
+                    rooms.filter { it.roomType == actualType }.map { it.nightlyRate }.average()
+                } else {
+                    mv.currentRateInr.takeIf { it > 0 } ?: baseAdr
+                }
+                val safeSuggested = ((mv.suggestedRateInr / 50.0).toInt() * 50.0).coerceAtLeast(1000.0)
+                RevenueRecommendationEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = mv.title,
+                    roomType = actualType,
+                    dateWindow = mv.dateWindow,
+                    currentRate = actualCurrent,
+                    suggestedRate = safeSuggested,
+                    projectedUpliftInr = mv.projectedUpliftInr,
+                    confidencePct = mv.confidencePct,
+                    rationale = mv.rationale,
+                    status = "pending"
+                )
+            }
+            if (newRecs.isNotEmpty()) {
+                db.marketDao().upsertRecommendations(newRecs)
+                addedRules = newRecs.size
+            }
+        }
+
+        logAudit(
+            "market.ai_scan",
+            "Market",
+            "Gemini ${report.horizonDays}d scan (${report.marketRegime}): RGI ${report.rgiIndex}, +$addedEvents events, +$addedRules rules",
+            actorRole
+        )
+        return report
+    }
+
+    suspend fun generateAiRuleForEvent(
+        event: CityEventEntity,
+        actorRole: String,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID
+    ): RevenueRecommendationEntity {
+        val rooms = db.roomDao().observeAll().first()
+        val baseAdr = if (rooms.isNotEmpty()) rooms.map { it.nightlyRate }.average() else 6800.0
+        val roomTypes = rooms.map { it.roomType }.distinct().ifEmpty { listOf("Heritage King", "Deluxe Suite") }
+
+        val move = if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            LocalAiIntelligenceEngine.generatePricingRuleForEvent(event, rooms)
+        } else {
+            try {
+                val snapshot = buildMarketIntelContext()
+                aiService.generatePricingRuleForEvent(
+                    event = event,
+                    baseAdr = baseAdr,
+                    roomTypes = roomTypes,
+                    contextSnapshot = snapshot
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                    LocalAiIntelligenceEngine.generatePricingRuleForEvent(event, rooms)
+                } else throw e
+            } catch (e: Exception) {
+                if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                    LocalAiIntelligenceEngine.generatePricingRuleForEvent(event, rooms)
+                } else throw e
+            }
+        }
+        val matchedRoom = rooms.firstOrNull { it.roomType.equals(move.roomType, ignoreCase = true) }
+        val actualType = matchedRoom?.roomType ?: roomTypes.first()
+        val actualCurrent = if (matchedRoom != null) {
+            rooms.filter { it.roomType == actualType }.map { it.nightlyRate }.average()
+        } else {
+            baseAdr
+        }
+        val rec = RevenueRecommendationEntity(
+            id = UUID.randomUUID().toString(),
+            title = move.title,
+            roomType = actualType,
+            dateWindow = move.dateWindow,
+            currentRate = actualCurrent,
+            suggestedRate = move.suggestedRateInr,
+            projectedUpliftInr = move.projectedUpliftInr,
+            confidencePct = move.confidencePct,
+            rationale = move.rationale,
+            status = "pending"
+        )
+        db.marketDao().upsertRecommendation(rec)
+        logAudit("revenue.ai_rule", "Revenue", "Gemini created rule '${rec.title}' for ${rec.roomType} (${formatInr(rec.suggestedRate)})", actorRole)
+        return rec
+    }
+
+    suspend fun streamMarketAnalystAnswer(
+        question: String,
+        activeReport: MarketIntelReport?,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID,
+        onDelta: (String) -> Unit
+    ): String {
+        suspend fun localReply(): String {
+            val answer = LocalAiIntelligenceEngine.answerMarketAnalystQuestion(
+                question = question,
+                rooms = db.roomDao().observeAll().first(),
+                reservations = db.reservationDao().observeAll().first(),
+                invoices = db.invoiceDao().observeAll().first(),
+                cityEvents = db.marketDao().observeEvents().first(),
+                activeReport = activeReport
+            )
+            onDelta(answer)
+            return answer
+        }
+        if (engineMode == AiEngineMode.GEMMA_LOCAL) return localReply()
+
+        val snapshot = buildMarketIntelContext()
+        val reportSummary = activeReport?.let { r ->
+            buildString {
+                appendLine("ACTIVE MARKET INTEL REPORT (${r.horizonDays}d, regime=${r.marketRegime}):")
+                appendLine("Summary: ${r.executiveSummary}")
+                appendLine("Indices: MPI=${r.mpiIndex}, ARI=${r.ariIndex}, RGI=${r.rgiIndex}, ADR Gap=${r.adrGapPct}%, MinStay=${r.recommendedMinStay}N, DirectTarget=${r.directShareTargetPct}%")
+                if (r.compSet.isNotEmpty()) {
+                    appendLine("Comp-Set: ${r.compSet.joinToString { "${it.hotelName} ${formatInr(it.avgRateInr)} (${it.occupancyPct}% occ, ${it.rating}*)" }}")
+                }
+                if (r.audienceSegments.isNotEmpty()) {
+                    appendLine("Segments: ${r.audienceSegments.joinToString { "${it.segmentName} ${it.sharePct}% via ${it.bookingChannel}" }}")
+                }
+            }
+        } ?: "No AI market scan report generated yet; analyze strictly from live hotel data."
+
+        val systemPrompt = """
+            You are the AI Revenue Director & Market Analyst for Horizon Grand Heritage Hotel.
+            Give razor-sharp, practical pricing, distribution, and event-strategy answers in crisp bullet points using INR (₹).
+            Quantify expected RevPAR, net-of-commission margin, or occupancy trade-offs whenever possible. Keep answers concise for mobile executives.
+
+            $reportSummary
+
+            LIVE HOTEL DATA:
+            $snapshot
+        """.trimIndent()
+
+        return try {
+            aiService.streamMarketAnalystReply(systemPrompt, question, onDelta)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) localReply() else throw e
+        } catch (e: Exception) {
+            if (engineMode == AiEngineMode.AUTO_HYBRID) localReply() else throw e
+        }
+    }
+
+    // --- Channel Manager AI Helpers ---
+    suspend fun auditOtaMappingsWithAi(
+        state: ChannelManagerState,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID
+    ): Map<String, RoomMappingEntry> {
+        val rooms = db.roomDao().observeAll().first()
+        if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            return LocalAiIntelligenceEngine.auditOtaMappings(state.mappings, rooms)
+        }
+        val roomTypes = rooms.map { it.roomType }.distinct().ifEmpty { listOf("Heritage King", "Deluxe Suite") }
+        return try {
+            aiService.auditOtaRoomMappings(state.mappings, roomTypes)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.auditOtaMappings(state.mappings, rooms)
+            } else throw e
+        } catch (e: Exception) {
+            if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.auditOtaMappings(state.mappings, rooms)
+            } else throw e
+        }
+    }
+
+    suspend fun diagnoseChannelWithAi(
+        connector: OtaChannelConnector,
+        recentEvents: List<SyncQueueEvent>,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID,
+        onDelta: (String) -> Unit
+    ): String {
+        if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            return LocalAiIntelligenceEngine.diagnoseChannelHealth(connector, recentEvents).also(onDelta)
+        }
+        return try {
+            aiService.diagnoseChannelHealth(connector, recentEvents, onDelta)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.diagnoseChannelHealth(connector, recentEvents).also(onDelta)
+            } else throw e
+        } catch (e: Exception) {
+            if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.diagnoseChannelHealth(connector, recentEvents).also(onDelta)
+            } else throw e
+        }
+    }
+
+    suspend fun interpretOpsCommandWithAi(
+        commandText: String,
+        channelNames: List<String>,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID
+    ): OpsCommandPreview {
+        val rooms = db.roomDao().observeAll().first()
+        val roomTypes = rooms.map { it.roomType }.distinct().ifEmpty { listOf("Heritage King", "Deluxe Suite") }
+        if (engineMode == AiEngineMode.GEMMA_LOCAL) {
+            return LocalAiIntelligenceEngine.interpretMultilingualOpsCommand(commandText, roomTypes, channelNames)
+        }
+        return try {
+            val snapshot = buildHotelContextSnapshot()
+            aiService.interpretMultilingualOpsCommand(commandText, roomTypes, channelNames, snapshot)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.interpretMultilingualOpsCommand(commandText, roomTypes, channelNames)
+            } else throw e
+        } catch (e: Exception) {
+            if (engineMode == AiEngineMode.AUTO_HYBRID) {
+                LocalAiIntelligenceEngine.interpretMultilingualOpsCommand(commandText, roomTypes, channelNames)
+            } else throw e
+        }
+    }
+
+    // --- WhatsApp Business Hub Helpers ---
+    suspend fun findOrCreateWhatsAppGuest(
+        fullName: String,
+        phoneDigits: String,
+        actorRole: String
+    ): GuestEntity = db.withTransaction {
+        val cleanName = fullName.trim().ifBlank { "WhatsApp Guest" }
+        val existing = db.guestDao().observeAll().first().firstOrNull { g ->
+            val gDigits = WhatsAppBotEngine.normalizePhoneDigits(g.phone)
+            (phoneDigits.length >= 8 && gDigits == phoneDigits) ||
+                g.fullName.equals(cleanName, ignoreCase = true)
+        }
+        if (existing != null) return@withTransaction existing
+
+        val created = GuestEntity(
+            id = UUID.randomUUID().toString(),
+            fullName = cleanName,
+            phone = if (phoneDigits.isNotBlank()) "+$phoneDigits" else "",
+            notes = "Created via WhatsApp Business Hub"
+        )
+        db.guestDao().upsert(created)
+        logAudit("guest.whatsapp_create", "Guest", "Added WhatsApp guest $cleanName", actorRole)
+        created
+    }
+
+    suspend fun askWhatsAppGemini(
+        isOwnerVerified: Boolean,
+        senderLabel: String,
+        prompt: String,
+        roomNumberHint: String? = null,
+        engineMode: AiEngineMode = AiEngineMode.AUTO_HYBRID,
+        channelState: ChannelManagerState = ChannelManagerState.createInitialSandboxState(emptyList())
+    ): String {
+        suspend fun localWhatsAppReply(): String = LocalAiIntelligenceEngine.answerWhatsAppQuestion(
+            isOwnerVerified = isOwnerVerified,
+            prompt = prompt,
+            todayIso = todayIso(),
+            property = db.propertyDao().getConfig(),
+            rooms = db.roomDao().observeAll().first(),
+            reservations = db.reservationDao().observeAll().first(),
+            invoices = db.invoiceDao().observeAll().first(),
+            hkTasks = db.housekeepingDao().observeAll().first(),
+            maintTickets = db.maintenanceDao().observeAll().first(),
+            diningOrders = db.diningDao().observeOrders().first(),
+            menuItems = db.diningDao().observeMenu().first(),
+            attractions = db.propertyDao().observeAttractions().first(),
+            channelState = channelState,
+            insights = db.insightDao().observeAll().first(),
+            roomNumberHint = roomNumberHint
+        )
+        if (engineMode == AiEngineMode.GEMMA_LOCAL) return localWhatsAppReply()
+
+        val systemPrompt = if (isOwnerVerified) {
+            val snapshot = buildHotelContextSnapshot()
+            """
+            You are the WhatsApp Executive Assistant for Horizon Grand Heritage Hotel replying to verified staff ($senderLabel).
+            Format cleanly for WhatsApp mobile chat using short bullet points, *bold* headings, and INR (₹) amounts.
+            Do NOT invent bookings, metrics, or confirmations not present in the snapshot below. Keep answers under 140 words.
+
+            LIVE HOTEL DATA:
+            $snapshot
+            """.trimIndent()
+        } else {
+            val scopedSnapshot = buildConciergeContextSnapshot(roomNumberHint)
+            """
+            You are the polite WhatsApp Guest Concierge for Horizon Grand Heritage Hotel.
+            STRICT PRIVACY RULES: NEVER disclose other guests' names/allergies/rooms, hotel revenue, GSTIN, invoices, maintenance tickets, OTA commissions, or internal staff operations.
+            Format cleanly for WhatsApp mobile chat in short bullets under 120 words. Use INR (₹) for menu/rate mentions.
+
+            SCOPED PUBLIC & STAY DATA:
+            $scopedSnapshot
+            """.trimIndent()
+        }
+        return try {
+            aiService.streamMarketAnalystReply(systemPrompt, prompt) { }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e is kotlinx.coroutines.TimeoutCancellationException && engineMode == AiEngineMode.AUTO_HYBRID) localWhatsAppReply() else throw e
+        } catch (e: Exception) {
+            if (engineMode == AiEngineMode.AUTO_HYBRID) localWhatsAppReply() else throw e
+        }
+    }
 }

@@ -1,9 +1,15 @@
 package com.aistudio.aihotelos
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -53,13 +59,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aistudio.aihotelos.data.ConnectorHealth
 import com.aistudio.aihotelos.data.ThemeMode
 import com.aistudio.aihotelos.data.configureAppCheck
 import com.aistudio.aihotelos.ui.HotelViewModel
 import com.aistudio.aihotelos.ui.screens.AiManagerScreen
+import com.aistudio.aihotelos.ui.screens.AppGuideDialog
 import com.aistudio.aihotelos.ui.screens.DashboardScreen
 import com.aistudio.aihotelos.ui.screens.DeskScreen
+import com.aistudio.aihotelos.ui.screens.GuideDestination
 import com.aistudio.aihotelos.ui.screens.RoomsOpsScreen
+import com.aistudio.aihotelos.ui.screens.SmartScanCheckInDialog
+import com.aistudio.aihotelos.ui.screens.StaffLoginDialog
 import com.aistudio.aihotelos.ui.screens.SuiteMoreScreen
 import com.aistudio.aihotelos.ui.screens.SuiteSubPage
 import com.aistudio.aihotelos.ui.theme.AiHotelOsTheme
@@ -87,6 +98,7 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
+        requestHighestSupportedRefreshRate()
         setContent {
             val vm: HotelViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsStateWithLifecycle()
@@ -103,12 +115,55 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /**
+     * Requests the device's highest native refresh rate mode (e.g. 90Hz/120Hz) matching the
+     * current resolution so scrolling, animations, and tab transitions stay silky smooth.
+     */
+    private fun requestHighestSupportedRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+                val params = window.attributes
+                params.preferredDisplayModeId = bestMode.modeId
+                window.attributes = params
+            }
+        }
+    }
 }
 
 @Composable
 private fun HotelOsRoot(vm: HotelViewModel) {
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
     var suiteInitialPage by remember { mutableStateOf(SuiteSubPage.HUB) }
+    var suiteNavNonce by remember { mutableStateOf(0) }
+    var roomsInitialTab by remember { mutableStateOf(0) }
+    var showSmartScanDialog by remember { mutableStateOf(false) }
+    var showAppGuideDialog by remember { mutableStateOf(false) }
+    var showLoginDialog by remember { mutableStateOf(false) }
+    var loginInitialEmail by remember { mutableStateOf("") }
+
+    val guideCompleted by vm.guideCompleted.collectAsStateWithLifecycle()
+    val dashboardFullPulse by vm.dashboardFullPulse.collectAsStateWithLifecycle()
+    val roleAuthState by vm.roleAuthState.collectAsStateWithLifecycle()
+    val authBusy by vm.authBusy.collectAsStateWithLifecycle()
+    val authError by vm.authError.collectAsStateWithLifecycle()
+    val isSessionLocked = roleAuthState.credentialHashes.isNotEmpty() && roleAuthState.signedInEmail == null
+
+    LaunchedEffect(guideCompleted, isSessionLocked) {
+        if (!isSessionLocked && guideCompleted == false) {
+            showAppGuideDialog = true
+        }
+    }
 
     val activeRole by vm.activeRole.collectAsStateWithLifecycle()
     val isDemoMode by vm.isDemoMode.collectAsStateWithLifecycle()
@@ -128,9 +183,35 @@ private fun HotelOsRoot(vm: HotelViewModel) {
     val attractions by vm.nearbyAttractions.collectAsStateWithLifecycle()
     val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
     val chatMode by vm.chatMode.collectAsStateWithLifecycle()
+    val conciergeRoom by vm.conciergeRoomNumber.collectAsStateWithLifecycle()
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
     val chatState by vm.chatState.collectAsStateWithLifecycle()
+    val aiEngineMode by vm.aiEngineMode.collectAsStateWithLifecycle()
+    val gemmaState by vm.gemmaState.collectAsStateWithLifecycle()
+    val pendingLocalOpsProposal by vm.pendingLocalOpsProposal.collectAsStateWithLifecycle()
     val insightsState by vm.insightsState.collectAsStateWithLifecycle()
+    val marketReport by vm.marketIntelReport.collectAsStateWithLifecycle()
+    val marketScanState by vm.marketScanState.collectAsStateWithLifecycle()
+    val marketAnalystState by vm.marketAnalystState.collectAsStateWithLifecycle()
+    val marketAnalystQuestion by vm.marketAnalystQuestion.collectAsStateWithLifecycle()
+    val marketAnalystReply by vm.marketAnalystReply.collectAsStateWithLifecycle()
+    val pricingEventId by vm.pricingEventId.collectAsStateWithLifecycle()
+    val channelState by vm.channelState.collectAsStateWithLifecycle()
+    val mappingAuditBusy by vm.mappingAuditBusy.collectAsStateWithLifecycle()
+    val channelDiagState by vm.channelDiagState.collectAsStateWithLifecycle()
+    val channelDiagTitle by vm.channelDiagTitle.collectAsStateWithLifecycle()
+    val channelDiagBody by vm.channelDiagBody.collectAsStateWithLifecycle()
+    val opsCommandState by vm.opsCommandState.collectAsStateWithLifecycle()
+    val opsPreview by vm.opsPreview.collectAsStateWithLifecycle()
+    val opsExecutionOutput by vm.opsExecutionOutput.collectAsStateWithLifecycle()
+    val whatsAppState by vm.whatsAppState.collectAsStateWithLifecycle()
+    val whatsAppBusy by vm.whatsAppBusy.collectAsStateWithLifecycle()
+
+    fun openSuitePage(page: SuiteSubPage) {
+        suiteInitialPage = page
+        suiteNavNonce++
+        activeTab = AppTab.SUITE
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -164,41 +245,72 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                     }
                 }
 
-                when (activeTab) {
-                    AppTab.HOME -> DashboardScreen(
-                        property = propertyConfig,
-                        activeRole = activeRole,
-                        rooms = rooms,
-                        reservations = reservations,
-                        invoices = invoices,
-                        housekeepingTasks = hkTasks,
-                        maintenanceTickets = maintTickets,
-                        diningOrders = diningOrders,
-                        cityEvents = cityEvents,
-                        aiInsights = aiInsights,
-                        auditLogs = auditLogs,
-                        insightsState = insightsState,
-                        onGenerateInsights = { vm.generateDailyInsights() },
-                        onDismissInsightsError = { vm.dismissInsightsError() },
-                        onNavigateAiManager = { activeTab = AppTab.AI },
-                        onNavigateBookings = { activeTab = AppTab.DESK },
-                        onNavigateRooms = { activeTab = AppTab.ROOMS },
-                        onNavigateMarket = {
-                            suiteInitialPage = SuiteSubPage.MARKET
-                            activeTab = AppTab.SUITE
-                        },
-                        onNavigateRoleSettings = {
-                            suiteInitialPage = SuiteSubPage.ROLE_THEME
-                            activeTab = AppTab.SUITE
-                        }
-                    )
+                val channelAlertCount = remember(channelState) {
+                    channelState.connectors.count {
+                        it.health != ConnectorHealth.SYNCHRONIZED && it.health != ConnectorHealth.PAUSED
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(160)) togetherWith fadeOut(animationSpec = tween(110))
+                    },
+                    label = "tab_transition"
+                ) { tab ->
+                    when (tab) {
+                        AppTab.HOME -> DashboardScreen(
+                            property = propertyConfig,
+                            activeRole = activeRole,
+                            rooms = rooms,
+                            reservations = reservations,
+                            invoices = invoices,
+                            housekeepingTasks = hkTasks,
+                            maintenanceTickets = maintTickets,
+                            diningOrders = diningOrders,
+                            cityEvents = cityEvents,
+                            aiInsights = aiInsights,
+                            auditLogs = auditLogs,
+                            insightsState = insightsState,
+                            channelAlertCount = channelAlertCount,
+                            fullPulseMode = dashboardFullPulse,
+                            onToggleFullPulse = { vm.setDashboardFullPulse(it) },
+                            onOpenGuide = { showAppGuideDialog = true },
+                            onGenerateInsights = { vm.generateDailyInsights() },
+                            onDismissInsightsError = { vm.dismissInsightsError() },
+                            onUpdateReservationStatus = { res, st -> vm.updateReservationStatus(res, st) },
+                            onNavigateAiManager = { activeTab = AppTab.AI },
+                            onNavigateBookings = { activeTab = AppTab.DESK },
+                            onNavigateRooms = { roomsInitialTab = 0; activeTab = AppTab.ROOMS },
+                            onNavigateHousekeeping = { roomsInitialTab = 1; activeTab = AppTab.ROOMS },
+                            onNavigateDining = { openSuitePage(SuiteSubPage.DINING) },
+                            onNavigateMarket = { openSuitePage(SuiteSubPage.MARKET) },
+                            onNavigateChannels = { openSuitePage(SuiteSubPage.CHANNELS) },
+                            onNavigateWhatsApp = { openSuitePage(SuiteSubPage.WHATSAPP) },
+                            onNavigateAudit = { openSuitePage(SuiteSubPage.AUDIT) },
+                            onNavigateRoleSettings = { openSuitePage(SuiteSubPage.ROLE_THEME) },
+                            onLaunchSmartScan = { showSmartScanDialog = true }
+                        )
 
                     AppTab.AI -> AiManagerScreen(
                         chatMode = chatMode,
                         messages = chatMessages,
+                        rooms = rooms,
+                        conciergeRoomNumber = conciergeRoom,
                         chatState = chatState,
+                        aiEngineMode = aiEngineMode,
+                        gemmaState = gemmaState,
+                        pendingProposal = pendingLocalOpsProposal,
                         onModeChange = { vm.setChatMode(it) },
+                        onSelectConciergeRoom = { vm.setConciergeRoom(it) },
+                        onSelectEngineMode = { vm.setAiEngineMode(it) },
+                        onImportGemmaModel = { vm.importGemmaModel(it) },
+                        onReloadGemmaModel = { vm.reloadGemmaModel() },
+                        onRemoveGemmaModel = { vm.removeGemmaModel() },
+                        onConfirmOpsProposal = { vm.confirmLocalOpsProposal() },
+                        onDismissOpsProposal = { vm.dismissLocalOpsProposal() },
                         onSendMessage = { vm.sendAiMessage(it) },
+                        onRetryLastMessage = { vm.retryLastAiMessage() },
                         onClearChat = { vm.clearAiChat() },
                         onDismissError = { vm.dismissChatError() }
                     )
@@ -208,12 +320,19 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         guests = guests,
                         rooms = rooms,
                         invoices = invoices,
+                        propertyConfig = propertyConfig,
                         onCreateReservation = { g, r, cIn, cOut, a, c, s, n ->
                             vm.createReservation(g, r, cIn, cOut, a, c, s, n)
                         },
                         onUpdateReservationStatus = { res, st -> vm.updateReservationStatus(res, st) },
+                        onReassignReservationRoom = { res, rm -> vm.reassignReservationRoom(res, rm) },
                         onSaveGuest = { vm.saveGuest(it) },
-                        onMarkInvoicePaid = { inv, m -> vm.markInvoicePaid(inv, m) }
+                        onDeleteGuest = { vm.deleteGuest(it) },
+                        onCreateManualInvoice = { gName, desc, base, gst, method, paid ->
+                            vm.createManualInvoice(gName, desc, base, gst, method, paid)
+                        },
+                        onMarkInvoicePaid = { inv, m -> vm.markInvoicePaid(inv, m) },
+                        onRefundInvoice = { vm.refundInvoice(it) }
                     )
 
                     AppTab.ROOMS -> RoomsOpsScreen(
@@ -221,16 +340,27 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         housekeepingTasks = hkTasks,
                         maintenanceTickets = maintTickets,
                         propertyConfig = propertyConfig,
+                        initialTab = roomsInitialTab,
                         onUpdateRoomStatus = { r, st, cl -> vm.updateRoomStatus(r, st, cl) },
+                        onUpdateRoomDetails = { r, rate, notes -> vm.updateRoomDetails(r, rate, notes) },
                         onAddHousekeepingTask = { rm, t, p, a, n -> vm.addHousekeepingTask(rm, t, p, a, n) },
+                        onUpdateHousekeepingChecklist = { task, done -> vm.updateHousekeepingChecklist(task, done) },
                         onAdvanceHousekeepingTask = { vm.advanceHousekeepingTask(it) },
-                        onAddMaintenanceTicket = { ti, rm, c, p, n -> vm.addMaintenanceTicket(ti, rm, c, p, n) },
-                        onAdvanceMaintenanceTicket = { vm.advanceMaintenanceTicket(it) }
+                        onDeleteHousekeepingTask = { vm.deleteHousekeepingTask(it) },
+                        onAddMaintenanceTicket = { ti, rm, c, p, eng, hold, n -> vm.addMaintenanceTicket(ti, rm, c, p, eng, hold, n) },
+                        onAdvanceMaintenanceTicket = { vm.advanceMaintenanceTicket(it) },
+                        onDeleteMaintenanceTicket = { vm.deleteMaintenanceTicket(it) }
                     )
 
                     AppTab.SUITE -> SuiteMoreScreen(
                         initialPage = suiteInitialPage,
+                        navNonce = suiteNavNonce,
                         rooms = rooms,
+                        reservations = reservations,
+                        invoices = invoices,
+                        housekeepingTasks = hkTasks,
+                        maintenanceTickets = maintTickets,
+                        aiInsights = aiInsights,
                         menuItems = menuItems,
                         diningOrders = diningOrders,
                         cityEvents = cityEvents,
@@ -241,15 +371,89 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         activeRole = activeRole,
                         isDemoMode = isDemoMode,
                         themeMode = themeMode,
+                        whatsAppState = whatsAppState,
+                        whatsAppBusy = whatsAppBusy,
+                        onWhatsAppSendBot = { phone, mode, txt -> vm.sendWhatsAppBotMessage(phone, mode, txt) },
+                        onWhatsAppLogLaunch = { phone, label, msg, tag -> vm.logOutboundWhatsAppDispatch(phone, label, msg, tag) },
+                        onWhatsAppClearHistory = { vm.clearWhatsAppHistory() },
+                        onWhatsAppSaveConfig = { vm.saveWhatsAppConfig(it) },
+                        onWhatsAppAddContact = { l, p, r -> vm.addWhatsAppAuthorizedContact(l, p, r) },
+                        onWhatsAppRemoveContact = { vm.removeWhatsAppAuthorizedContact(it) },
+                        onWhatsAppToggleBriefing = { vm.toggleWhatsAppContactBriefing(it) },
+                        marketReport = marketReport,
+                        marketScanState = marketScanState,
+                        marketAnalystState = marketAnalystState,
+                        marketAnalystQuestion = marketAnalystQuestion,
+                        marketAnalystReply = marketAnalystReply,
+                        pricingEventId = pricingEventId,
+                        onRunMarketScan = { h, s, m -> vm.runMarketIntelScan(h, s, m) },
+                        onDismissScanError = { vm.dismissMarketScanError() },
+                        onClearMarketReport = { vm.clearMarketIntelReport() },
+                        onGenerateAiRuleForEvent = { vm.generateAiRuleForEvent(it) },
+                        onAskMarketAnalyst = { vm.askMarketAnalyst(it) },
+                        onDismissAnalystError = { vm.dismissMarketAnalystError() },
+                        channelState = channelState,
+                        mappingAuditBusy = mappingAuditBusy,
+                        channelDiagState = channelDiagState,
+                        channelDiagTitle = channelDiagTitle,
+                        channelDiagBody = channelDiagBody,
+                        opsCommandState = opsCommandState,
+                        opsPreview = opsPreview,
+                        opsExecutionOutput = opsExecutionOutput,
+                        onSyncAllChannels = { vm.syncAllChannels() },
+                        onSyncSingleChannel = { vm.syncSingleChannel(it) },
+                        onRunSelfHealing = { vm.runSelfHealingCycle() },
+                        onToggleChannelPause = { vm.toggleChannelPause(it) },
+                        onRefreshChannelAuth = { vm.refreshChannelAuth(it) },
+                        onUpdateChannelCommercials = { id, c, m, p -> vm.updateChannelCommercials(id, c, m, p) },
+                        onUpdateProtection = { vm.updateInventoryProtection(it) },
+                        onBulkUpdateRates = { rt, days, fixed, delta, minS, stop, cta, ctd, meal, sum ->
+                            vm.bulkUpdateRates(rt, days, fixed, delta, minS, stop, cta, ctd, meal, sum)
+                        },
+                        onUndoLastRate = { vm.undoLastRateChange() },
+                        onApproveMapping = { id, st -> vm.approveMapping(id, st) },
+                        onRunAiMappingAudit = { vm.runAiMappingAudit() },
+                        onRetrySyncEvent = { vm.retrySyncEvent(it) },
+                        onAddPromotion = { vm.addPromotion(it) },
+                        onTogglePromotion = { vm.togglePromotion(it) },
+                        onResolveParity = { vm.resolveParityAlert(it) },
+                        onReconcileSettlement = { vm.reconcileSettlement(it) },
+                        onDiagnoseChannel = { vm.diagnoseChannelWithAi(it) },
+                        onDismissChannelDiag = { vm.dismissChannelDiag() },
+                        onInterpretOpsCommand = { vm.interpretOpsCommand(it) },
+                        onConfirmOpsPreview = { vm.confirmAndExecuteOpsPreview() },
+                        onDismissOpsPreview = { vm.dismissOpsPreview() },
                         onPlaceDiningOrder = { rm, gn, sum, tot -> vm.placeDiningOrder(rm, gn, sum, tot) },
                         onAdvanceDiningOrder = { vm.advanceDiningOrder(it) },
+                        onToggleMenuAvailability = { vm.toggleMenuItemAvailability(it) },
+                        onSaveMenuItem = { vm.saveMenuItem(it) },
                         onRecommendationAction = { rec, st -> vm.updateRecommendationStatus(rec, st) },
-                        onDismissEvent = { vm.dismissCityEvent(it) },
+                        onAddCustomRecommendation = { vm.addCustomRecommendation(it) },
+                        onApplySimulatedRate = { vm.applySimulatedRate(it) },
+                        onAddCityEvent = { vm.addCityEvent(it) },
+                        onUpdateEventStatus = { ev, st -> vm.updateCityEventStatus(ev, st) },
                         onSavePropertyConfig = { vm.savePropertyConfig(it) },
+                        onSaveAttraction = { vm.saveAttraction(it) },
+                        onDeleteAttraction = { vm.deleteAttraction(it) },
                         onSelectRole = { vm.setRole(it) },
                         onToggleDemoMode = { vm.setDemoMode(it) },
-                        onSelectTheme = { vm.setThemeMode(it) }
+                        onSelectTheme = { vm.setThemeMode(it) },
+                        onResetDemoData = { vm.resetDemoData() },
+                        onOpenGuide = { showAppGuideDialog = true },
+                        roleAuthState = roleAuthState,
+                        onOpenLogin = { presetEmail ->
+                            loginInitialEmail = presetEmail
+                            vm.clearAuthError()
+                            showLoginDialog = true
+                        },
+                        onSignOut = {
+                            vm.signOutSession()
+                        },
+                        onAdminResetPassword = { targetEmail, newPw ->
+                            vm.adminResetStaffPassword(targetEmail, newPw)
+                        }
                     )
+                    }
                 }
             }
         }
@@ -260,16 +464,14 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { padding ->
                 Row(modifier = Modifier.fillMaxSize().padding(padding)) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
+                    NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                         AppTab.entries.forEach { tab ->
                             val selected = activeTab == tab
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab == AppTab.SUITE) suiteInitialPage = SuiteSubPage.HUB
-                                    activeTab = tab
+                                    if (tab == AppTab.SUITE) openSuitePage(SuiteSubPage.HUB)
+                                    else activeTab = tab
                                 },
                                 icon = {
                                     Icon(
@@ -299,8 +501,8 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab == AppTab.SUITE) suiteInitialPage = SuiteSubPage.HUB
-                                    activeTab = tab
+                                    if (tab == AppTab.SUITE) openSuitePage(SuiteSubPage.HUB)
+                                    else activeTab = tab
                                 },
                                 icon = {
                                     Icon(
@@ -318,5 +520,73 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                 mainContent(Modifier.padding(padding))
             }
         }
+    }
+
+    if (showSmartScanDialog) {
+        SmartScanCheckInDialog(
+            guests = guests,
+            reservations = reservations,
+            rooms = rooms,
+            onCompleteCheckIn = { draft, phone, email, existingGuest, matchedRes, walkInRoom, nights, adults, consent ->
+                vm.completeSmartScanCheckIn(
+                    draft = draft,
+                    phone = phone,
+                    email = email,
+                    existingGuest = existingGuest,
+                    matchedReservation = matchedRes,
+                    walkInRoom = walkInRoom,
+                    nights = nights,
+                    adults = adults,
+                    consentConfirmed = consent,
+                    onFinished = { showSmartScanDialog = false }
+                )
+            },
+            onDismiss = { showSmartScanDialog = false }
+        )
+    }
+
+    if (showAppGuideDialog) {
+        AppGuideDialog(
+            activeRole = activeRole,
+            onJumpTo = { dest ->
+                showAppGuideDialog = false
+                vm.setGuideCompleted(true)
+                when (dest) {
+                    GuideDestination.SMART_SCAN -> showSmartScanDialog = true
+                    GuideDestination.ROOMS -> { roomsInitialTab = 0; activeTab = AppTab.ROOMS }
+                    GuideDestination.DESK -> activeTab = AppTab.DESK
+                    GuideDestination.CHANNELS -> openSuitePage(SuiteSubPage.CHANNELS)
+                    GuideDestination.AI_MANAGER -> activeTab = AppTab.AI
+                }
+            },
+            onFinish = {
+                showAppGuideDialog = false
+                vm.setGuideCompleted(true)
+            }
+        )
+    }
+
+    if (showLoginDialog || isSessionLocked) {
+        StaffLoginDialog(
+            authState = roleAuthState,
+            authBusy = authBusy,
+            authError = authError,
+            allowDismiss = !isSessionLocked,
+            initialEmail = loginInitialEmail,
+            onSignIn = { email, pw ->
+                vm.signInWithEmail(email, pw) {
+                    showLoginDialog = false
+                }
+            },
+            onClaimPassword = { email, newPw, confirmPw ->
+                vm.claimRolePassword(email, newPw, confirmPw) {
+                    showLoginDialog = false
+                }
+            },
+            onClearError = { vm.clearAuthError() },
+            onDismiss = {
+                if (!isSessionLocked) showLoginDialog = false
+            }
+        )
     }
 }
