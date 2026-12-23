@@ -2,14 +2,21 @@ name: Release Android APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.1.0)"
         required: false
         default: "latest"
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -31,6 +38,12 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
@@ -43,13 +56,23 @@ jobs:
       - name: Prepare release APK names & download URL
         id: meta
         run: |
-          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          if [ -z "$TAG" ] || [ "$TAG" = "latest" ]; then
-            TAG="v1.1.0"
+          APP_VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n 1)
+          if [ -z "$APP_VERSION" ]; then
+            APP_VERSION="1.1.0"
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ] && [ "${{ inputs.tag }}" != "latest" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${APP_VERSION}"
           fi
           mkdir -p dist-apk
           cp app/build/outputs/apk/debug/app-debug.apk "dist-apk/AI-Hotel-OS-debug.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "dist-apk/AI-Hotel-OS-${TAG}-debug.apk"
+          if [ -f "releases/AI-Hotel-OS-${TAG}-arm64.apk" ]; then
+            cp "releases/AI-Hotel-OS-${TAG}-arm64.apk" "dist-apk/AI-Hotel-OS-${TAG}-arm64.apk"
+          fi
           if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
             cp app/build/outputs/apk/release/app-release-unsigned.apk "dist-apk/AI-Hotel-OS-${TAG}-release-unsigned.apk"
           fi
@@ -76,18 +99,19 @@ jobs:
           path: dist-apk/*.apk
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: AI Hotel OS ${{ steps.meta.outputs.tag }}
+          make_latest: "true"
           body: |
             ## 📲 One-Click Download for Android
 
-            **[⬇️ Download AI-Hotel-OS-debug.apk (Installable)](https://github.com/${{ github.repository }}/releases/latest/download/AI-Hotel-OS-debug.apk)**
+            **[⬇️ Download AI-Hotel-OS-debug.apk (Universal, Installable)](https://github.com/${{ github.repository }}/releases/latest/download/AI-Hotel-OS-debug.apk)**
 
             - **SHA-256 (`AI-Hotel-OS-debug.apk`):** `${{ steps.meta.outputs.sha256 }}`
-            - Versioned copy and unsigned release APK are also attached below.
+            - The smaller `arm64-v8a` APK (for 64-bit phones), versioned copy, and unsigned release APK are also attached below when available.
           generate_release_notes: true
           files: dist-apk/*.apk
+
 
