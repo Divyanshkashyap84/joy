@@ -4,24 +4,25 @@ Native Kotlin & Jetpack Compose rewrite of **AI Hotel OS** (`DSCYBERS/hoteljoy-a
 
 ## 📲 Download Android APK (One-Click)
 
-[![Download APK](https://img.shields.io/badge/Download_APK-v1.1.0_(151_MB)-1F6E57?style=for-the-badge&logo=android&logoColor=white)](./releases/AI-Hotel-OS-v1.1.0-debug.apk)
+[![Download APK](https://img.shields.io/badge/Download_APK-v1.1.0_(67_MB)-1F6E57?style=for-the-badge&logo=android&logoColor=white)](./releases/AI-Hotel-OS-v1.1.0-arm64.apk)
 
-**[⬇️ Direct Download: `AI-Hotel-OS-v1.1.0-debug.apk`](./releases/AI-Hotel-OS-v1.1.0-debug.apk)**
+**[⬇️ Direct Download: `AI-Hotel-OS-v1.1.0-arm64.apk`](./releases/AI-Hotel-OS-v1.1.0-arm64.apk)**
 
 | Field | Details |
 | --- | --- |
 | **Version** | `v1.1.0` (`versionCode 2`) |
-| **File** | [`releases/AI-Hotel-OS-v1.1.0-debug.apk`](./releases/AI-Hotel-OS-v1.1.0-debug.apk) |
-| **Size** | `151 MB` (debug-signed, ready to install) |
+| **File** | [`releases/AI-Hotel-OS-v1.1.0-arm64.apk`](./releases/AI-Hotel-OS-v1.1.0-arm64.apk) |
+| **Architecture** | `arm64-v8a` (standard 64-bit Android phones, 16 KB page-aligned) |
+| **Size** | `67 MB` (debug-signed, under GitHub's 100 MB limit — included directly in repo) |
 | **Android Requirement** | Android 8.0+ (`minSdk 26`, `targetSdk 36`) |
-| **SHA-256** | `e2005ce1acee02a5e6286b3568f54f6c64e1ebb047f9f8d6a4b9c64cef56df6b` |
+| **SHA-256** | `b5205dd0229a15e03825cd7e541fdf8e99432b8ddd28e7b67b498d0578a841dd` |
 
 ### Install on Android in 3 Steps
-1. Tap the **Download APK** button or direct link above to download `AI-Hotel-OS-v1.1.0-debug.apk`.
-2. Open the downloaded file from your notifications or **Files / Downloads** app.
+1. Tap the **Download APK** button or link above (on GitHub, tap **View raw / Download** on the opened file page).
+2. Open `AI-Hotel-OS-v1.1.0-arm64.apk` from your notifications or **Files / Downloads** app.
 3. If prompted, allow **Install unknown apps** for your browser/file manager, then tap **Install**.
 
-> **Note for GitHub Hosting (> 100 MB):** Because the APK is 151 MB, standard `git push` commits will be rejected by GitHub's 100 MB file-size limit. Push the code via GitHub and run the included **Actions → Release Android APK** workflow (`.github/workflows/release-apk.yml`) to attach the APK to a **GitHub Release**, then point the download link above to your repository's `releases/latest` download URL. See [`releases/README.md`](./releases/README.md) for checksum and release notes.
+> **Need 32-bit ARM or x86 Emulator APKs?** The full multi-ABI universal APK (~151 MB) is too large for normal Git commits, so run **Actions → Release Android APK** (`.github/workflows/release-apk.yml`) on GitHub to build and publish universal APKs to **GitHub Releases**. See [`releases/README.md`](./releases/README.md) for checksum and details.
 
 ## Key Features
 

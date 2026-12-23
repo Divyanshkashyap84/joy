@@ -55,10 +55,12 @@ tsc-output.txt
 
 .claude/skills/
 
-# Android build outputs & large local APKs (GitHub rejects commits > 100 MB)
+# Android build outputs & oversized universal APKs (GitHub rejects commits > 100 MB)
 .gradle/
 .kotlin/
 .build-outputs/
 build/
 app/build/
-releases/*.apk
+releases/*-universal.apk
+!releases/AI-Hotel-OS-v1.1.0-arm64.apk
+
