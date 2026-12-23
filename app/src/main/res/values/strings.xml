@@ -1,0 +1,47 @@
+<resources>
+    <string name="app_name">AI Hotel OS</string>
+    <string name="property_default_name">Horizon Grand Heritage Hotel</string>
+    <string name="property_default_city">Ahmedabad, Gujarat</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_ai_manager">AI Manager</string>
+    <string name="nav_bookings">Desk</string>
+    <string name="nav_rooms">Rooms</string>
+    <string name="nav_more">Suite</string>
+
+    <!-- Dashboard -->
+    <string name="action_generate_insights">Generate Insights</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="dashboard_revenue_trend">30-Day Revenue</string>
+    <string name="dashboard_ai_insights">AI Executive Insights</string>
+    <string name="dashboard_city_events">City Events &amp; Demand</string>
+    <string name="dashboard_today_movements">Today\'s Arrivals &amp; Departures</string>
+
+    <!-- AI Manager -->
+    <string name="ai_manager_title">AI Hotel Manager</string>
+    <string name="ai_concierge_title">Guest Concierge AI</string>
+    <string name="ai_manager_hint">Ask about occupancy, pricing, or guest operations…</string>
+    <string name="ai_concierge_hint">Ask about Wi-Fi, dining, check-out, or nearby gems…</string>
+    <string name="ai_clear_chat">Clear conversation</string>
+
+    <!-- Desk / Bookings -->
+    <string name="action_new_booking">Booking Desk</string>
+    <string name="action_add_guest">Add Guest</string>
+    <string name="action_check_in">Check In</string>
+    <string name="action_check_out">Check Out</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Rooms / Ops -->
+    <string name="action_room_qr">Room QR</string>
+    <string name="action_add_task">New Task</string>
+    <string name="action_report_issue">Report Issue</string>
+
+    <!-- Common -->
+    <string name="action_save">Save</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_share">Share</string>
+    <string name="action_approve">Approve</string>
+    <string name="action_dismiss">Dismiss</string>
+</resources>

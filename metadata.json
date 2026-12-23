@@ -1,0 +1,8 @@
+{
+  "name": "AI Hotel OS",
+  "description": "AI-native hotel management & CRM platform unifying PMS reservations, rooms & QR concierge, housekeeping, dining KDS, revenue intelligence, and Gemini AI Manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
