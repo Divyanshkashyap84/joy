@@ -54,3 +54,11 @@ tsc-output.txt
 !.agents/skills/hotel-os-debugger/
 
 .claude/skills/
+
+# Android build outputs & large local APKs (GitHub rejects commits > 100 MB)
+.gradle/
+.kotlin/
+.build-outputs/
+build/
+app/build/
+releases/*.apk
