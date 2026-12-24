@@ -90,6 +90,12 @@ interface HousekeepingDao {
     @Query("SELECT * FROM housekeeping_tasks ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<HousekeepingTaskEntity>>
 
+    @Query("SELECT * FROM housekeeping_tasks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): HousekeepingTaskEntity?
+
+    @Query("SELECT * FROM housekeeping_tasks")
+    suspend fun getAll(): List<HousekeepingTaskEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: HousekeepingTaskEntity)
 
@@ -98,6 +104,27 @@ interface HousekeepingDao {
 
     @Query("DELETE FROM housekeeping_tasks WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("SELECT * FROM housekeeping_checklist_items ORDER BY sortOrder ASC")
+    fun observeAllChecklistItems(): Flow<List<HousekeepingChecklistItemEntity>>
+
+    @Query("SELECT * FROM housekeeping_checklist_items WHERE taskId = :taskId ORDER BY sortOrder ASC")
+    suspend fun getChecklistItemsForTask(taskId: String): List<HousekeepingChecklistItemEntity>
+
+    @Query("SELECT COUNT(*) FROM housekeeping_checklist_items WHERE taskId = :taskId")
+    suspend fun countChecklistItemsForTask(taskId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChecklistItem(item: HousekeepingChecklistItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChecklistItems(items: List<HousekeepingChecklistItemEntity>)
+
+    @Query("DELETE FROM housekeeping_checklist_items WHERE taskId = :taskId")
+    suspend fun deleteChecklistItemsForTask(taskId: String)
+
+    @Query("DELETE FROM housekeeping_checklist_items WHERE id = :id")
+    suspend fun deleteChecklistItemById(id: String)
 }
 
 @Dao

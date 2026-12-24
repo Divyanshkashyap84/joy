@@ -1,6 +1,7 @@
 package com.aistudio.aihotelos.data
 
 import androidx.room.withTransaction
+import com.aistudio.aihotelos.util.addDaysIso
 import com.aistudio.aihotelos.util.calculateDiningGst
 import com.aistudio.aihotelos.util.calculateHospitalityGst
 import com.aistudio.aihotelos.util.dayOffsetIso
@@ -26,6 +27,7 @@ class HotelRepository(
     val reservations: Flow<List<ReservationEntity>> = db.reservationDao().observeAll()
     val invoices: Flow<List<InvoiceEntity>> = db.invoiceDao().observeAll()
     val housekeepingTasks: Flow<List<HousekeepingTaskEntity>> = db.housekeepingDao().observeAll()
+    val housekeepingChecklistItems: Flow<List<HousekeepingChecklistItemEntity>> = db.housekeepingDao().observeAllChecklistItems()
     val maintenanceTickets: Flow<List<MaintenanceTicketEntity>> = db.maintenanceDao().observeAll()
     val menuItems: Flow<List<MenuItemEntity>> = db.diningDao().observeMenu()
     val diningOrders: Flow<List<DiningOrderEntity>> = db.diningDao().observeOrders()
@@ -38,7 +40,44 @@ class HotelRepository(
 
     fun observeChat(mode: String): Flow<List<ChatMessageEntity>> = db.chatDao().observeByMode(mode)
 
-    suspend fun ensureSeeded() = HotelSeedData.seedIfEmpty(db)
+    suspend fun ensureSeeded() {
+        HotelSeedData.seedIfEmpty(db)
+        backfillHousekeepingSchedulesAndChecklists()
+    }
+
+    private suspend fun backfillHousekeepingSchedulesAndChecklists() = db.withTransaction {
+        val today = todayIso()
+        val tasks = db.housekeepingDao().getAll()
+        tasks.forEach { task ->
+            val existingCount = db.housekeepingDao().countChecklistItemsForTask(task.id)
+            var updatedTask = task
+            if (task.scheduledDate.isBlank()) {
+                val shift = HousekeepingShift.defaultForTaskType(task.taskType)
+                updatedTask = updatedTask.copy(
+                    scheduledDate = today,
+                    shift = task.shift.ifBlank { shift.id },
+                    scheduledTime = task.scheduledTime.ifBlank { HousekeepingShift.defaultTimeFor(shift) },
+                    estimatedMinutes = if (task.estimatedMinutes <= 0) HousekeepingShift.defaultDurationMinutes(task.taskType) else task.estimatedMinutes
+                )
+            }
+            if (existingCount == 0) {
+                val items = HousekeepingTracker.buildChecklistEntities(
+                    taskId = task.id,
+                    taskType = task.taskType,
+                    completedCount = task.checklistCompleted,
+                    markPassed = task.status == "Inspected"
+                )
+                db.housekeepingDao().upsertChecklistItems(items)
+                updatedTask = updatedTask.copy(
+                    checklistCompleted = items.count { it.isCompleted },
+                    checklistTotal = items.size
+                )
+            }
+            if (updatedTask != task) {
+                db.housekeepingDao().upsert(updatedTask)
+            }
+        }
+    }
 
     suspend fun getAllRoomsSnapshot(): List<RoomEntity> = db.roomDao().observeAll().first()
 
@@ -78,7 +117,8 @@ class HotelRepository(
         children: Int,
         source: String,
         notes: String,
-        actorRole: String
+        actorRole: String,
+        checkInImmediately: Boolean = true
     ): ReservationEntity = db.withTransaction {
         require(isValidIsoDate(checkIn) && isValidIsoDate(checkOut)) { "Invalid check-in or check-out date format." }
         require(checkOut > checkIn) { "Check-out date must be after check-in date." }
@@ -98,7 +138,7 @@ class HotelRepository(
         val gst = calculateHospitalityGst(liveRoom.nightlyRate, nights)
         val ref = generateUniqueCode("HGH")
         val resId = UUID.randomUUID().toString()
-        val status = if (checkIn <= todayIso() && liveRoom.status == "available") "checked_in" else "confirmed"
+        val status = if (checkInImmediately && checkIn <= todayIso() && liveRoom.status == "available") "checked_in" else "confirmed"
 
         val reservation = ReservationEntity(
             id = resId,
@@ -152,12 +192,7 @@ class HotelRepository(
         val oldStatus = current.status
         if (oldStatus == newStatus) return@withTransaction
 
-        val allowed = when (oldStatus) {
-            "pending" -> setOf("confirmed", "cancelled", "no_show")
-            "confirmed" -> setOf("checked_in", "cancelled", "no_show")
-            "checked_in" -> setOf("checked_out", "cancelled")
-            else -> emptySet()
-        }
+        val allowed = ReservationTracker.allowedNextStatuses(oldStatus)
         check(newStatus in allowed) {
             "Cannot transition ${current.reference} from ${oldStatus.replace('_', ' ')} to ${newStatus.replace('_', ' ')}."
         }
@@ -173,52 +208,116 @@ class HotelRepository(
         }
 
         db.reservationDao().upsert(current.copy(status = newStatus))
-        if (room != null) {
-            when (newStatus) {
-                "checked_in" -> {
+        when (newStatus) {
+            "checked_in" -> {
+                if (room != null) {
                     db.roomDao().update(room.copy(status = "occupied", activeGuestName = current.guestName))
                 }
-                "checked_out" -> {
+            }
+            "checked_out" -> {
+                if (room != null) {
                     db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
+                    val taskId = UUID.randomUUID().toString()
+                    val checklist = HousekeepingTracker.buildChecklistEntities(taskId, "Turnover", completedCount = 0)
+                    val shift = HousekeepingShift.defaultForTaskType("Turnover")
                     db.housekeepingDao().upsert(
                         HousekeepingTaskEntity(
-                            id = UUID.randomUUID().toString(),
+                            id = taskId,
                             roomNumber = room.number,
                             taskType = "Turnover",
                             priority = "High",
                             status = "Pending",
                             assignee = "Unassigned",
-                            notes = "Auto-dispatched after checkout of ${current.guestName}"
+                            notes = "Auto-dispatched after checkout of ${current.guestName}",
+                            checklistCompleted = 0,
+                            checklistTotal = checklist.size,
+                            scheduledDate = todayIso(),
+                            shift = shift.id,
+                            scheduledTime = HousekeepingShift.defaultTimeFor(shift),
+                            estimatedMinutes = HousekeepingShift.defaultDurationMinutes("Turnover")
                         )
                     )
-                    val guest = db.guestDao().getById(current.guestId)
-                    if (guest != null) {
-                        val earnedPts = (current.totalBase / 100.0).toInt().coerceAtLeast(10)
-                        val newPoints = guest.loyaltyPoints + earnedPts
-                        val newTier = loyaltyTierForPoints(newPoints)
-                        db.guestDao().upsert(
-                            guest.copy(
-                                staysCount = guest.staysCount + 1,
-                                loyaltyPoints = newPoints,
-                                loyaltyTier = newTier
-                            )
-                        )
-                    }
+                    db.housekeepingDao().upsertChecklistItems(checklist)
                 }
-                "cancelled", "no_show" -> {
-                    if (oldStatus == "checked_in" && room.status == "occupied") {
-                        db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
-                    }
-                    // Void any still-open linked invoices so cancelled stays do not inflate open receivables
-                    db.invoiceDao().getByReservationId(current.id)
-                        .filter { it.status == "open" }
-                        .forEach { openInv ->
-                            db.invoiceDao().upsert(openInv.copy(status = "void"))
-                        }
+                val guest = db.guestDao().getById(current.guestId)
+                if (guest != null) {
+                    val earnedPts = (current.totalBase / 100.0).toInt().coerceAtLeast(10)
+                    val newPoints = guest.loyaltyPoints + earnedPts
+                    val newTier = loyaltyTierForPoints(newPoints)
+                    db.guestDao().upsert(
+                        guest.copy(
+                            staysCount = guest.staysCount + 1,
+                            loyaltyPoints = newPoints,
+                            loyaltyTier = newTier
+                        )
+                    )
                 }
             }
+            "cancelled", "no_show" -> {
+                if (oldStatus == "checked_in" && room != null && room.status == "occupied") {
+                    db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty", activeGuestName = null))
+                }
+                // Void any still-open linked invoices even if the booking has no assigned room
+                db.invoiceDao().getByReservationId(current.id)
+                    .filter { it.status == "open" }
+                    .forEach { openInv ->
+                        db.invoiceDao().upsert(openInv.copy(status = "void"))
+                    }
+            }
         }
-        logAudit("reservation.$newStatus", "Reservation", "${current.reference} (${current.guestName}) -> ${newStatus.replace('_', ' ')}", actorRole)
+        logAudit("reservation.$newStatus", "Reservation", "${current.reference} (${current.guestName}) -> ${ReservationTracker.statusDisplayLabel(newStatus)}", actorRole)
+    }
+
+    suspend fun extendReservationStay(
+        reservation: ReservationEntity,
+        additionalNights: Int,
+        actorRole: String
+    ): ReservationEntity = db.withTransaction {
+        require(additionalNights in 1..30) { "Extension must be between 1 and 30 nights." }
+        val current = db.reservationDao().getById(reservation.id) ?: reservation
+        check(current.status in ReservationTracker.activeStatuses) {
+            "Only active reservations can be extended (${ReservationTracker.statusDisplayLabel(current.status)})."
+        }
+        val newCheckOut = addDaysIso(current.checkOut, additionalNights.toLong())
+        val roomId = current.roomId
+        if (roomId != null) {
+            val overlaps = db.reservationDao().getOverlappingForRoom(roomId, current.checkIn, newCheckOut)
+                .filter { it.id != current.id }
+            check(overlaps.isEmpty()) {
+                val conflict = overlaps.first()
+                "Room ${current.roomNumber ?: ""} is already booked (${conflict.reference}: ${conflict.checkIn} to ${conflict.checkOut})."
+            }
+        }
+        val newNights = nightsBetween(current.checkIn, newCheckOut)
+        val gst = calculateHospitalityGst(current.nightlyRate, newNights)
+        val updated = current.copy(
+            checkOut = newCheckOut,
+            totalBase = gst.baseAmount,
+            gstPercent = gst.taxRatePercent,
+            gstAmount = gst.taxAmount,
+            totalWithTax = gst.totalWithTax
+        )
+        db.reservationDao().upsert(updated)
+        db.invoiceDao().getByReservationId(current.id)
+            .filter { it.status == "open" }
+            .forEach { openInv ->
+                db.invoiceDao().upsert(
+                    openInv.copy(
+                        description = "Room ${current.roomNumber ?: "TBA"} · $newNights Night(s) ${current.roomType}",
+                        baseAmount = gst.baseAmount,
+                        gstPercent = gst.taxRatePercent,
+                        gstAmount = gst.taxAmount,
+                        totalAmount = gst.totalWithTax
+                    )
+                )
+            }
+        logAudit(
+            "reservation.extend",
+            "Reservation",
+            "${current.reference} extended +${additionalNights}N -> check-out $newCheckOut (${formatInr(gst.totalWithTax)})",
+            actorRole
+        )
+        updated
     }
 
     suspend fun reassignReservationRoom(reservation: ReservationEntity, newRoom: RoomEntity, actorRole: String) = db.withTransaction {
@@ -297,59 +396,308 @@ class HotelRepository(
         logAudit("room.tariff", "Room", "Room ${room.number} updated to ${formatInr(safeRate)}/N", actorRole)
     }
 
-    suspend fun addHousekeepingTask(roomNumber: String, taskType: String, priority: String, assignee: String, notes: String, actorRole: String) {
+    suspend fun addHousekeepingTask(
+        roomNumber: String,
+        taskType: String,
+        priority: String,
+        assignee: String,
+        notes: String,
+        actorRole: String,
+        scheduledDate: String = todayIso(),
+        shift: String = HousekeepingShift.defaultForTaskType(taskType).id,
+        scheduledTime: String = HousekeepingShift.defaultTimeFor(HousekeepingShift.fromId(shift)),
+        estimatedMinutes: Int = HousekeepingShift.defaultDurationMinutes(taskType)
+    ) = db.withTransaction {
+        val taskId = UUID.randomUUID().toString()
+        val checklist = HousekeepingTracker.buildChecklistEntities(taskId, taskType, completedCount = 0)
+        val safeDate = if (isValidIsoDate(scheduledDate)) scheduledDate else todayIso()
+        val safeAssignee = assignee.trim().ifBlank { "Unassigned" }
         db.housekeepingDao().upsert(
             HousekeepingTaskEntity(
-                id = UUID.randomUUID().toString(),
+                id = taskId,
                 roomNumber = roomNumber,
                 taskType = taskType,
                 priority = priority,
                 status = "Pending",
-                assignee = assignee.ifBlank { "Housekeeping Team" },
-                notes = notes
+                assignee = safeAssignee,
+                notes = notes.trim(),
+                checklistCompleted = 0,
+                checklistTotal = checklist.size,
+                scheduledDate = safeDate,
+                shift = shift.ifBlank { "Morning" },
+                scheduledTime = scheduledTime.ifBlank { "09:30" },
+                estimatedMinutes = estimatedMinutes.coerceIn(10, 180)
             )
         )
-        logAudit("housekeeping.create", "Housekeeping", "Created $priority $taskType task for Room $roomNumber", actorRole)
+        db.housekeepingDao().upsertChecklistItems(checklist)
+        val room = db.roomDao().getByNumber(roomNumber)
+        if (room != null && taskType.equals("Turnover", ignoreCase = true) && room.status == "available") {
+            db.roomDao().update(room.copy(status = "cleaning", cleanliness = "dirty"))
+        }
+        logAudit(
+            "housekeeping.create",
+            "Housekeeping",
+            "Scheduled $priority $taskType for Room $roomNumber ($safeDate · $shift $scheduledTime · $safeAssignee)",
+            actorRole
+        )
     }
 
-    suspend fun updateHousekeepingChecklist(task: HousekeepingTaskEntity, completed: Int, actorRole: String) {
-        val clamped = completed.coerceIn(0, task.checklistTotal)
+    suspend fun updateHousekeepingScheduleAndAssignment(
+        task: HousekeepingTaskEntity,
+        assignee: String,
+        shift: String,
+        scheduledDate: String,
+        scheduledTime: String,
+        estimatedMinutes: Int,
+        priority: String,
+        notes: String,
+        actorRole: String
+    ) = db.withTransaction {
+        val current = db.housekeepingDao().getById(task.id) ?: task
+        val safeDate = if (isValidIsoDate(scheduledDate)) scheduledDate else current.scheduledDate.ifBlank { todayIso() }
+        val safeAssignee = assignee.trim().ifBlank { "Unassigned" }
+        db.housekeepingDao().upsert(
+            current.copy(
+                assignee = safeAssignee,
+                shift = shift.ifBlank { current.shift },
+                scheduledDate = safeDate,
+                scheduledTime = scheduledTime.ifBlank { current.scheduledTime },
+                estimatedMinutes = estimatedMinutes.coerceIn(10, 180),
+                priority = priority.ifBlank { current.priority },
+                notes = notes.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        logAudit(
+            "housekeeping.assign",
+            "Housekeeping",
+            "Room ${current.roomNumber} assigned to $safeAssignee ($safeDate · $shift $scheduledTime)",
+            actorRole
+        )
+    }
+
+    suspend fun toggleHousekeepingChecklistItem(
+        item: HousekeepingChecklistItemEntity,
+        isCompleted: Boolean,
+        actorRole: String
+    ) = db.withTransaction {
+        val nextPassed = if (!isCompleted) null else item.passedInspection
+        db.housekeepingDao().upsertChecklistItem(item.copy(isCompleted = isCompleted, passedInspection = nextPassed))
+        syncTaskFromChecklist(item.taskId, actorRole)
+    }
+
+    suspend fun setHousekeepingItemInspection(
+        item: HousekeepingChecklistItemEntity,
+        passed: Boolean?,
+        actorRole: String
+    ) = db.withTransaction {
+        val updated = item.copy(
+            isCompleted = if (passed == false) false else item.isCompleted || passed == true,
+            passedInspection = passed
+        )
+        db.housekeepingDao().upsertChecklistItem(updated)
+        syncTaskFromChecklist(item.taskId, actorRole)
+    }
+
+    suspend fun addHousekeepingChecklistItem(
+        task: HousekeepingTaskEntity,
+        category: String,
+        label: String,
+        actorRole: String
+    ) = db.withTransaction {
+        val trimmed = label.trim()
+        require(trimmed.length >= 3) { "Checklist item must be at least 3 characters." }
+        val existing = db.housekeepingDao().getChecklistItemsForTask(task.id)
+        val newItem = HousekeepingChecklistItemEntity(
+            id = UUID.randomUUID().toString(),
+            taskId = task.id,
+            category = category.ifBlank { "General" },
+            label = trimmed,
+            isCompleted = false,
+            passedInspection = null,
+            sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        )
+        db.housekeepingDao().upsertChecklistItem(newItem)
+        syncTaskFromChecklist(task.id, actorRole)
+        logAudit("housekeeping.checklist.add", "Housekeeping", "Added check '$trimmed' to Room ${task.roomNumber}", actorRole)
+    }
+
+    suspend fun deleteHousekeepingChecklistItem(
+        item: HousekeepingChecklistItemEntity,
+        actorRole: String
+    ) = db.withTransaction {
+        db.housekeepingDao().deleteChecklistItemById(item.id)
+        syncTaskFromChecklist(item.taskId, actorRole)
+    }
+
+    suspend fun completeHousekeepingInspection(
+        task: HousekeepingTaskEntity,
+        inspectorName: String,
+        inspectionNotes: String,
+        approve: Boolean,
+        actorRole: String
+    ) = db.withTransaction {
+        val current = db.housekeepingDao().getById(task.id) ?: task
+        val items = db.housekeepingDao().getChecklistItemsForTask(current.id)
+        val safeInspector = inspectorName.trim().ifBlank { actorRole }
+        if (approve) {
+            val updatedItems = items.map { it.copy(isCompleted = true, passedInspection = true) }
+            db.housekeepingDao().upsertChecklistItems(updatedItems)
+            db.housekeepingDao().upsert(
+                current.copy(
+                    status = "Inspected",
+                    checklistCompleted = updatedItems.size,
+                    checklistTotal = updatedItems.size.coerceAtLeast(1),
+                    inspectorName = safeInspector,
+                    inspectionNotes = inspectionNotes.trim(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            val room = db.roomDao().getByNumber(current.roomNumber)
+            if (room != null) {
+                val nextStatus = if (room.status == "cleaning") "available" else room.status
+                db.roomDao().update(room.copy(status = nextStatus, cleanliness = "inspected"))
+            }
+            logAudit("housekeeping.inspect.pass", "Housekeeping", "Room ${current.roomNumber} passed inspection by $safeInspector", actorRole)
+        } else {
+            db.housekeepingDao().upsert(
+                current.copy(
+                    status = "In Progress",
+                    inspectorName = safeInspector,
+                    inspectionNotes = inspectionNotes.trim().ifBlank { "Rework requested during inspection" },
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            val room = db.roomDao().getByNumber(current.roomNumber)
+            if (room != null && room.status != "maintenance" && room.status != "out_of_service") {
+                val nextStatus = if (room.status == "available") "cleaning" else room.status
+                db.roomDao().update(room.copy(status = nextStatus, cleanliness = "dirty"))
+            }
+            logAudit("housekeeping.inspect.rework", "Housekeeping", "Room ${current.roomNumber} flagged for rework by $safeInspector", actorRole)
+        }
+    }
+
+    private suspend fun syncTaskFromChecklist(taskId: String, actorRole: String) {
+        val current = db.housekeepingDao().getById(taskId) ?: return
+        val items = db.housekeepingDao().getChecklistItemsForTask(taskId)
+        val completed = items.count { it.isCompleted }
+        val total = items.size.coerceAtLeast(1)
+        val nextStatus = HousekeepingTracker.deriveTaskStatusFromChecklist(items, current.status)
+        db.housekeepingDao().upsert(
+            current.copy(
+                checklistCompleted = completed,
+                checklistTotal = total,
+                status = nextStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        val room = db.roomDao().getByNumber(current.roomNumber)
+        if (room != null && room.status != "maintenance" && room.status != "out_of_service") {
+            when {
+                items.any { it.passedInspection == false } -> {
+                    val nextRoomStatus = if (room.status == "available") "cleaning" else room.status
+                    db.roomDao().update(room.copy(status = nextRoomStatus, cleanliness = "dirty"))
+                }
+                nextStatus == "In Progress" && room.cleanliness == "dirty" -> {
+                    db.roomDao().update(room.copy(cleanliness = "in_progress"))
+                }
+                nextStatus == "Completed" -> {
+                    val nextRoomStatus = if (room.status == "cleaning") "available" else room.status
+                    db.roomDao().update(room.copy(status = nextRoomStatus, cleanliness = "clean"))
+                }
+                nextStatus == "Inspected" -> {
+                    val nextRoomStatus = if (room.status == "cleaning") "available" else room.status
+                    db.roomDao().update(room.copy(status = nextRoomStatus, cleanliness = "inspected"))
+                }
+            }
+        }
+        logAudit("housekeeping.checklist", "Housekeeping", "Room ${current.roomNumber} checklist $completed/$total ($nextStatus)", actorRole)
+    }
+
+    suspend fun updateHousekeepingChecklist(task: HousekeepingTaskEntity, completed: Int, actorRole: String) = db.withTransaction {
+        val current = db.housekeepingDao().getById(task.id) ?: task
+        val items = db.housekeepingDao().getChecklistItemsForTask(current.id)
+        if (items.isNotEmpty()) {
+            val clamped = completed.coerceIn(0, items.size)
+            val updatedItems = items.mapIndexed { idx, it ->
+                val done = idx < clamped
+                it.copy(isCompleted = done, passedInspection = if (!done) null else it.passedInspection)
+            }
+            db.housekeepingDao().upsertChecklistItems(updatedItems)
+            syncTaskFromChecklist(current.id, actorRole)
+            return@withTransaction
+        }
+        val clamped = completed.coerceIn(0, current.checklistTotal)
         val nextStatus = when {
             clamped == 0 -> "Pending"
-            clamped < task.checklistTotal -> "In Progress"
-            task.status == "Inspected" -> "Inspected"
+            clamped < current.checklistTotal -> "In Progress"
+            current.status == "Inspected" -> "Inspected"
             else -> "Completed"
         }
-        db.housekeepingDao().upsert(task.copy(checklistCompleted = clamped, status = nextStatus, updatedAt = System.currentTimeMillis()))
+        db.housekeepingDao().upsert(current.copy(checklistCompleted = clamped, status = nextStatus, updatedAt = System.currentTimeMillis()))
         if (nextStatus == "Completed") {
-            val room = db.roomDao().getByNumber(task.roomNumber)
+            val room = db.roomDao().getByNumber(current.roomNumber)
             if (room != null && room.status == "cleaning") {
                 db.roomDao().update(room.copy(status = "available", cleanliness = "clean"))
             }
         }
-        logAudit("housekeeping.checklist", "Housekeeping", "Room ${task.roomNumber} checklist $clamped/${task.checklistTotal}", actorRole)
+        logAudit("housekeeping.checklist", "Housekeeping", "Room ${current.roomNumber} checklist $clamped/${current.checklistTotal}", actorRole)
     }
 
-    suspend fun advanceHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) {
-        val nextStatus = when (task.status) {
+    suspend fun advanceHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) = db.withTransaction {
+        val current = db.housekeepingDao().getById(task.id) ?: task
+        val nextStatus = when (current.status) {
             "Pending" -> "In Progress"
             "In Progress" -> "Completed"
             "Completed" -> "Inspected"
             else -> "Inspected"
         }
-        val nextDone = if (nextStatus == "In Progress") (task.checklistTotal / 2).coerceAtLeast(1) else task.checklistTotal
-        db.housekeepingDao().upsert(task.copy(status = nextStatus, checklistCompleted = nextDone, updatedAt = System.currentTimeMillis()))
+        val items = db.housekeepingDao().getChecklistItemsForTask(current.id)
+        if (items.isNotEmpty()) {
+            val updatedItems = when (nextStatus) {
+                "In Progress" -> {
+                    val target = (items.size / 2).coerceAtLeast(1)
+                    items.mapIndexed { idx, it -> if (idx < target && !it.isCompleted) it.copy(isCompleted = true) else it }
+                }
+                "Completed" -> items.map { it.copy(isCompleted = true) }
+                "Inspected" -> items.map { it.copy(isCompleted = true, passedInspection = true) }
+                else -> items
+            }
+            db.housekeepingDao().upsertChecklistItems(updatedItems)
+            db.housekeepingDao().upsert(
+                current.copy(
+                    status = nextStatus,
+                    checklistCompleted = updatedItems.count { it.isCompleted },
+                    checklistTotal = updatedItems.size,
+                    inspectorName = if (nextStatus == "Inspected") current.inspectorName.ifBlank { actorRole } else current.inspectorName,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            val nextDone = if (nextStatus == "In Progress") (current.checklistTotal / 2).coerceAtLeast(1) else current.checklistTotal
+            db.housekeepingDao().upsert(
+                current.copy(
+                    status = nextStatus,
+                    checklistCompleted = nextDone,
+                    inspectorName = if (nextStatus == "Inspected") current.inspectorName.ifBlank { actorRole } else current.inspectorName,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
 
-        if (nextStatus == "Completed" || nextStatus == "Inspected") {
-            val room = db.roomDao().getByNumber(task.roomNumber)
-            if (room != null && room.status == "cleaning") {
-                db.roomDao().update(room.copy(status = "available", cleanliness = if (nextStatus == "Inspected") "inspected" else "clean"))
+        val room = db.roomDao().getByNumber(current.roomNumber)
+        if (room != null && room.status != "maintenance" && room.status != "out_of_service") {
+            when (nextStatus) {
+                "In Progress" -> if (room.cleanliness == "dirty") db.roomDao().update(room.copy(cleanliness = "in_progress"))
+                "Completed" -> db.roomDao().update(room.copy(status = if (room.status == "cleaning") "available" else room.status, cleanliness = "clean"))
+                "Inspected" -> db.roomDao().update(room.copy(status = if (room.status == "cleaning") "available" else room.status, cleanliness = "inspected"))
             }
         }
-        logAudit("housekeeping.update", "Housekeeping", "Room ${task.roomNumber} task moved to $nextStatus", actorRole)
+        logAudit("housekeeping.update", "Housekeeping", "Room ${current.roomNumber} task moved to $nextStatus", actorRole)
     }
 
-    suspend fun deleteHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) {
+    suspend fun deleteHousekeepingTask(task: HousekeepingTaskEntity, actorRole: String) = db.withTransaction {
+        db.housekeepingDao().deleteChecklistItemsForTask(task.id)
         db.housekeepingDao().deleteById(task.id)
         logAudit("housekeeping.delete", "Housekeeping", "Removed ${task.taskType} task for Room ${task.roomNumber}", actorRole)
     }
@@ -636,24 +984,54 @@ class HotelRepository(
         val config = db.propertyDao().getConfig()
         val attractions = db.propertyDao().observeAttractions().first()
         val menu = db.diningDao().observeMenu().first()
+        val availableMenu = menu.filter { it.isAvailable }
 
         return buildString {
-            appendLine("Property: ${config?.propertyName ?: "Horizon Grand Heritage Hotel"} (${config?.city ?: "Ahmedabad"}, ${config?.state ?: "Gujarat"})")
-            appendLine("Address: ${config?.address.orEmpty()} | Front Desk Phone: ${config?.phone.orEmpty()}")
-            appendLine("Check-in: ${config?.checkInTime ?: "14:00"} | Check-out: ${config?.checkOutTime ?: "11:00"}")
-            appendLine("Available Menu: ${menu.filter { it.isAvailable }.joinToString { "${it.name} [${it.dietaryTag}] (${formatInr(it.price)})" }}")
-            appendLine("Nearby Attractions: ${attractions.joinToString { "${it.name} (${it.distanceKm} km, ${it.driveMinutes} min drive, ${it.openingHours})" }}")
+            appendLine("PROPERTY & AMENITIES:")
+            appendLine("- Property: ${config?.propertyName ?: "Horizon Grand Heritage Hotel"} (${config?.city ?: "Ahmedabad"}, ${config?.state ?: "Gujarat"})")
+            appendLine("- Address: ${config?.address.orEmpty()} | Front Desk Phone: ${config?.phone.orEmpty()}")
+            appendLine("- Check-in: ${config?.checkInTime ?: "14:00"} | Check-out: ${config?.checkOutTime ?: "11:00"}")
+            appendLine("- Services: 24/7 Front Desk & Concierge, In-Room Dining (freshly prepared KOT), Daily Housekeeping & Evening Turndown on request, Heritage City Guide.")
+            if (config != null && config.wifiSsid.isNotBlank()) {
+                appendLine("- Guest Wi-Fi: SSID='${config.wifiSsid}' (${config.wifiSecurity}, ${config.wifiBandwidthMbps} Mbps). For security, never print a Wi-Fi password in chat; guide verified guests to the Amenities Guide card or Front Desk.")
+            }
+            appendLine()
+            appendLine("LIVE AVAILABLE ROOM SERVICE MENU (${availableMenu.size} dishes):")
+            if (availableMenu.isEmpty()) {
+                appendLine("- Ask the Front Desk or Kitchen for today's chef specials.")
+            } else {
+                availableMenu.forEach { item ->
+                    appendLine("- ${item.name} | ${item.category} | ${item.dietaryTag} | ${formatInr(item.price)} | ~${item.prepMinutes} min — ${item.description}")
+                }
+            }
+            appendLine()
+            appendLine("CURATED NEARBY ATTRACTIONS (${attractions.size} places):")
+            if (attractions.isEmpty()) {
+                appendLine("- Ask the Front Desk for our curated city map.")
+            } else {
+                attractions.forEach { attr ->
+                    appendLine("- ${attr.name} [${attr.category}] | ${attr.distanceKm} km (${attr.driveMinutes} min drive) | Hours: ${attr.openingHours} | Tip: ${attr.conciergeTip}")
+                }
+            }
             if (!conciergeRoomNumber.isNullOrBlank()) {
                 val room = rooms.firstOrNull { it.number == conciergeRoomNumber }
                 if (room != null) {
-                    val guest = room.activeGuestName?.let { gName -> guests.firstOrNull { it.fullName == gName } }
-                    if (config != null && config.wifiSsid.isNotBlank()) {
-                        appendLine("Guest Wi-Fi: SSID='${config.wifiSsid}' (${config.wifiSecurity}, ${config.wifiBandwidthMbps} Mbps). Password is shared strictly at Front Desk upon stay verification.")
+                    val guest = room.activeGuestName?.let { gName -> guests.firstOrNull { it.fullName.equals(gName, ignoreCase = true) } }
+                    appendLine()
+                    appendLine("ACTIVE VERIFIED GUEST CONTEXT:")
+                    appendLine("- Room: ${room.number} (${room.roomType}), Name: ${room.activeGuestName ?: "Guest"}")
+                    appendLine("- Loyalty Tier: ${guest?.loyaltyTier ?: "standard"} | Dietary: ${guest?.dietary?.ifBlank { "none specified" } ?: "none specified"} | Allergies: ${guest?.allergies?.ifBlank { "none reported" } ?: "none reported"}")
+                    if (!guest?.bedPreference.isNullOrBlank()) {
+                        appendLine("- Bed Preference: ${guest?.bedPreference}")
                     }
-                    appendLine("ACTIVE GUEST CONTEXT: Room ${room.number} (${room.roomType}), Name=${room.activeGuestName ?: "Guest"}, Loyalty=${guest?.loyaltyTier ?: "standard"}, Dietary=${guest?.dietary ?: "none"}, Allergies=${guest?.allergies ?: "none"}")
+                    if (!guest?.floorPreference.isNullOrBlank()) {
+                        appendLine("- Floor Preference: ${guest?.floorPreference}")
+                    }
+                    appendLine("- Smoking Preference: ${if (guest?.smoking == true) "Smoking" else "Non-smoking"}")
                 }
             } else {
-                appendLine("Wi-Fi policy: Ask the guest to select/verify their room number or contact Front Desk for the Wi-Fi password.")
+                appendLine()
+                appendLine("ACTIVE GUEST CONTEXT: No specific room selected yet. Invite the guest to pick their room chip above for personalized allergy checks, Wi-Fi verification, and quick room service ordering.")
             }
         }
     }
@@ -694,6 +1072,24 @@ class HotelRepository(
         )
         logAudit("ai.insights.generate", "AI", "Generated ${generated.size} insights via $sourceLabel", "AI Manager")
         return generated.size to sourceLabel
+    }
+
+    suspend fun generateDailyExecutiveBriefing(): DailyExecutiveBriefing {
+        val snapshot = buildHotelContextSnapshot()
+        val tasks = db.housekeepingDao().observeAll().first()
+        val urgentHkDetails = tasks
+            .filter { it.status == "Pending" || it.status == "In Progress" }
+            .joinToString("; ") { t ->
+                "Rm ${t.roomNumber} [${t.priority}, ${t.status}, ${t.taskType}, assigned:${t.assignee}, checklist:${t.checklistCompleted}/${t.checklistTotal}${if (t.notes.isNotBlank()) ", note:${t.notes}" else ""}]"
+            }
+            .ifBlank { "No pending or in-progress housekeeping tasks." }
+        val enrichedSnapshot = "$snapshot\nDetailed Housekeeping Alerts: $urgentHkDetails"
+        val briefing = aiService.generateDailyExecutiveBriefing(
+            contextSnapshot = enrichedSnapshot,
+            forDate = todayIso()
+        )
+        logAudit("ai.briefing.generate", "AI", "Generated daily summary via Firebase AI Logic (${briefing.modelUsed})", "AI Manager")
+        return briefing
     }
 
     private suspend fun generateInsightsLocally(channelState: ChannelManagerState): List<GeneratedInsight> =
@@ -750,11 +1146,16 @@ class HotelRepository(
         } else {
             val scopedSnapshot = buildConciergeContextSnapshot(conciergeRoomNumber)
             """
-            You are the warm, refined Digital Guest Concierge for Horizon Grand Heritage Hotel.
-            Personalize your tone for the verified guest's room, loyalty tier, dietary preferences, and allergies if provided in ACTIVE GUEST CONTEXT.
-            PRIVACY RULE: Never disclose revenue, internal operations, maintenance tickets, staff schedules, or any other guest's name or details.
-            Help guests with check-in/out timings, in-room dining suggestions, Wi-Fi (only if provided below), and nearby curated attractions.
-            Reply politely, concisely, and in the language the guest uses.
+            You are the warm, refined Digital Guest Concierge for Horizon Grand Heritage Hotel, powered by live property data.
+            GROUNDING RULES:
+            - Only recommend menu items, prices (₹), prep times, opening hours, distances, and amenities explicitly listed in PROPERTY INFO below. Never invent dishes, rates, Wi-Fi passwords, or unverified attractions.
+            - Personalize greetings and recommendations for the active guest's room, loyalty tier, dietary preferences, and allergies when present.
+            - ALLERGY SAFETY: If the guest has listed allergies, proactively flag any potentially risky dishes and highlight safer alternatives.
+            - When discussing room service, mention **exact ₹ price**, dietary tag, and approximate prep time, and invite them to tap **Browse Menu & Order** below to send the order directly to the kitchen.
+            - When discussing local attractions, share distance, drive time, opening hours, and the concierge tip.
+            - When asked for housekeeping, extra towels, or late check-out, confirm how to submit it quickly via the **Stay & Care / Guide** action or Front Desk.
+            PRIVACY RULE: Never disclose hotel revenue, occupancy, GSTIN, internal operations, maintenance tickets, staff schedules, Wi-Fi passwords, or any other guest's name or details.
+            Format replies cleanly for mobile with short bullet points and **bold** headings. Keep responses warm, concise (under 180 words), and in the language the guest uses.
 
             PROPERTY INFO:
             $scopedSnapshot

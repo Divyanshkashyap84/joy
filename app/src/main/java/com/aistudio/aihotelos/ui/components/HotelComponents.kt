@@ -442,7 +442,7 @@ fun roomStatusTone(status: String): PillTone = when (status.lowercase()) {
     "available", "inspected", "clean", "paid", "served", "resolved", "checked_out", "approved" -> PillTone.EMERALD
     "occupied", "checked_in", "confirmed", "preparing", "in_progress", "in progress", "ready" -> PillTone.GOLD
     "cleaning", "dirty", "pending", "new", "open", "high", "moderate", "refunded" -> PillTone.AMBER
-    "maintenance", "out_of_service", "cancelled", "urgent", "extreme", "critical", "dismissed" -> PillTone.CORAL
+    "maintenance", "out_of_service", "cancelled", "no_show", "urgent", "extreme", "critical", "dismissed" -> PillTone.CORAL
     else -> PillTone.NEUTRAL
 }
 

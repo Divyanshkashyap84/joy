@@ -40,6 +40,99 @@ data class GeneratedInsight(
     val severity: String
 )
 
+data class DailyExecutiveBriefing(
+    val forDate: String,
+    val headline: String,
+    val occupancySummary: String,
+    val revenueSummary: String,
+    val housekeepingSummary: String,
+    val priorityAction: String,
+    val alertLevel: String = "normal",
+    val modelUsed: String = PRIMARY_MODEL,
+    val generatedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toJsonString(): String = JSONObject().apply {
+        put("forDate", forDate)
+        put("headline", headline)
+        put("occupancySummary", occupancySummary)
+        put("revenueSummary", revenueSummary)
+        put("housekeepingSummary", housekeepingSummary)
+        put("priorityAction", priorityAction)
+        put("alertLevel", alertLevel)
+        put("modelUsed", modelUsed)
+        put("generatedAtMs", generatedAtMs)
+    }.toString()
+
+    fun toShareText(propertyName: String): String = buildString {
+        appendLine("$propertyName — AI Daily Briefing ($forDate)")
+        appendLine(headline)
+        appendLine()
+        appendLine("Occupancy: $occupancySummary")
+        appendLine("Revenue: $revenueSummary")
+        appendLine("Housekeeping Alerts: $housekeepingSummary")
+        appendLine()
+        appendLine("Priority Action: $priorityAction")
+        appendLine("Generated via Firebase AI Logic ($modelUsed)")
+    }
+
+    companion object {
+        fun normalizeAlertLevel(raw: String?): String {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return if (normalized in setOf("normal", "attention", "urgent")) normalized else "normal"
+        }
+
+        fun buildValidated(
+            forDate: String,
+            headline: String,
+            occupancySummary: String,
+            revenueSummary: String,
+            housekeepingSummary: String,
+            priorityAction: String,
+            alertLevel: String?,
+            modelUsed: String? = null,
+            generatedAtMs: Long = System.currentTimeMillis()
+        ): DailyExecutiveBriefing? {
+            val cleanHeadline = headline.trim()
+            val cleanOcc = occupancySummary.trim()
+            val cleanRev = revenueSummary.trim()
+            val cleanHk = housekeepingSummary.trim()
+            if (cleanHeadline.isEmpty() || (cleanOcc.isEmpty() && cleanRev.isEmpty() && cleanHk.isEmpty())) {
+                return null
+            }
+            return DailyExecutiveBriefing(
+                forDate = forDate.trim(),
+                headline = cleanHeadline,
+                occupancySummary = cleanOcc,
+                revenueSummary = cleanRev,
+                housekeepingSummary = cleanHk,
+                priorityAction = priorityAction.trim(),
+                alertLevel = normalizeAlertLevel(alertLevel),
+                modelUsed = modelUsed?.trim().orEmpty().ifBlank { PRIMARY_MODEL },
+                generatedAtMs = generatedAtMs
+            )
+        }
+
+        fun fromJsonString(raw: String?): DailyExecutiveBriefing? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                val o = JSONObject(raw)
+                buildValidated(
+                    forDate = o.optString("forDate", ""),
+                    headline = o.optString("headline", ""),
+                    occupancySummary = o.optString("occupancySummary", ""),
+                    revenueSummary = o.optString("revenueSummary", ""),
+                    housekeepingSummary = o.optString("housekeepingSummary", ""),
+                    priorityAction = o.optString("priorityAction", ""),
+                    alertLevel = o.optString("alertLevel", "normal"),
+                    modelUsed = o.optString("modelUsed", PRIMARY_MODEL),
+                    generatedAtMs = o.optLong("generatedAtMs", System.currentTimeMillis())
+                )
+            }.getOrNull()
+        }
+    }
+}
+
+
 /**
  * Gemini AI service powered by Firebase AI Logic with explicit thinkingConfig
  * and split-timeout failover from gemini-4-hydrogen to gemini-3.5-flash-lite.
@@ -64,6 +157,20 @@ class HotelAiService {
                     )
                 ),
                 description = "3 to 4 executive hotel insights for today"
+            )
+        )
+    )
+
+    private val dailyBriefingSchema = Schema.obj(
+        properties = mapOf(
+            "headline" to Schema.string(description = "One crisp executive headline summarizing today's hotel pulse (6 to 12 words)"),
+            "occupancySummary" to Schema.string(description = "2 concise natural-language sentences covering current occupancy %, occupied/available rooms, arrivals, and departures"),
+            "revenueSummary" to Schema.string(description = "2 concise natural-language sentences covering paid revenue, open folios, Avg BAR, and RevPAR in INR (₹)"),
+            "housekeepingSummary" to Schema.string(description = "2 concise natural-language sentences highlighting pending/urgent housekeeping turnovers, room numbers, and open maintenance alerts"),
+            "priorityAction" to Schema.string(description = "Single highest-impact action for the team right now (1 short sentence)"),
+            "alertLevel" to Schema.enumeration(
+                listOf("normal", "attention", "urgent"),
+                description = "Overall operational urgency based strictly on live alerts"
             )
         )
     )
@@ -324,6 +431,24 @@ class HotelAiService {
         )
     }
 
+    private val primaryDailyBriefingModel by lazy {
+        createJsonModel(
+            PRIMARY_MODEL, ThinkingLevel.LOW, dailyBriefingSchema, 4096,
+            "You are an executive hospitality operations analyst writing a crisp daily morning briefing for a hotel GM and front desk. " +
+                "Use clear, warm, natural language with exact figures (₹), percentages, and room numbers strictly from the live snapshot. " +
+                "Never invent rooms, guests, revenue, or alerts missing from the snapshot."
+        )
+    }
+
+    private val fallbackDailyBriefingModel by lazy {
+        createJsonModel(
+            FALLBACK_MODEL, ThinkingLevel.MINIMAL, dailyBriefingSchema, 4096,
+            "You are an executive hospitality operations analyst writing a crisp daily morning briefing for a hotel GM and front desk. " +
+                "Use clear, warm, natural language with exact figures (₹), percentages, and room numbers strictly from the live snapshot. " +
+                "Never invent rooms, guests, revenue, or alerts missing from the snapshot."
+        )
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -443,6 +568,54 @@ class HotelAiService {
             )
         }
         return results
+    }
+
+    suspend fun generateDailyExecutiveBriefing(
+        contextSnapshot: String,
+        forDate: String
+    ): DailyExecutiveBriefing {
+        val prompt = """
+            Write today's ($forDate) automated natural-language executive briefing summarizing:
+            1) Hotel occupancy, available vs occupied rooms, and today's arrivals/departures.
+            2) Collected revenue, open folio balances, Avg BAR, and RevPAR in INR (₹).
+            3) Housekeeping turnover alerts (specific pending/urgent room numbers) and any open maintenance issues.
+
+            Keep each section crisp, natural, and immediately actionable for the front desk and general manager.
+            Base every number strictly on the LIVE SNAPSHOT below.
+
+            LIVE SNAPSHOT:
+            $contextSnapshot
+        """.trimIndent()
+
+        var usedModel = PRIMARY_MODEL
+        val jsonText = runWithFallback(primaryDailyBriefingModel, fallbackDailyBriefingModel) { model ->
+            usedModel = if (model === fallbackDailyBriefingModel) FALLBACK_MODEL else PRIMARY_MODEL
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+            buffer.toString()
+        }
+
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Gemini returned an empty daily briefing response.")
+        }
+
+        val o = JSONObject(jsonText)
+        val alertLevel = o.optString("alertLevel", "normal").lowercase().let {
+            if (it in setOf("normal", "attention", "urgent")) it else "normal"
+        }
+        return DailyExecutiveBriefing(
+            forDate = forDate,
+            headline = o.optString("headline", "Daily Operations Briefing").trim(),
+            occupancySummary = o.optString("occupancySummary", "").trim(),
+            revenueSummary = o.optString("revenueSummary", "").trim(),
+            housekeepingSummary = o.optString("housekeepingSummary", "").trim(),
+            priorityAction = o.optString("priorityAction", "").trim(),
+            alertLevel = alertLevel,
+            modelUsed = usedModel,
+            generatedAtMs = System.currentTimeMillis()
+        )
     }
 
     suspend fun generateMarketIntelligence(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +30,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -42,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,7 +63,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.R
+import com.aistudio.aihotelos.data.HousekeepingChecklistItemEntity
+import com.aistudio.aihotelos.data.HousekeepingShift
 import com.aistudio.aihotelos.data.HousekeepingTaskEntity
+import com.aistudio.aihotelos.data.HousekeepingTracker
+import com.aistudio.aihotelos.data.HousekeepingViewMode
 import com.aistudio.aihotelos.data.MaintenanceTicketEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
@@ -70,18 +78,26 @@ import com.aistudio.aihotelos.ui.components.roomStatusTone
 import com.aistudio.aihotelos.ui.theme.ChampagneGold
 import com.aistudio.aihotelos.util.formatInr
 import com.aistudio.aihotelos.util.relativeTimeAgo
+import com.aistudio.aihotelos.util.todayIso
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoomsOpsScreen(
     rooms: List<RoomEntity>,
     housekeepingTasks: List<HousekeepingTaskEntity>,
+    housekeepingChecklistItems: List<HousekeepingChecklistItemEntity> = emptyList(),
     maintenanceTickets: List<MaintenanceTicketEntity>,
     propertyConfig: PropertyConfigEntity?,
     initialTab: Int = 0,
     onUpdateRoomStatus: (RoomEntity, String, String) -> Unit,
     onUpdateRoomDetails: (RoomEntity, Double, String) -> Unit,
-    onAddHousekeepingTask: (String, String, String, String, String) -> Unit,
+    onAddHousekeepingTask: (String, String, String, String, String, String, String, String, Int) -> Unit,
+    onUpdateHousekeepingScheduleAndAssignment: (HousekeepingTaskEntity, String, String, String, String, Int, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onToggleChecklistItem: (HousekeepingChecklistItemEntity, Boolean) -> Unit = { _, _ -> },
+    onSetItemInspection: (HousekeepingChecklistItemEntity, Boolean?) -> Unit = { _, _ -> },
+    onAddChecklistItem: (HousekeepingTaskEntity, String, String) -> Unit = { _, _, _ -> },
+    onDeleteChecklistItem: (HousekeepingChecklistItemEntity) -> Unit = {},
+    onCompleteInspection: (HousekeepingTaskEntity, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onUpdateHousekeepingChecklist: (HousekeepingTaskEntity, Int) -> Unit,
     onAdvanceHousekeepingTask: (HousekeepingTaskEntity) -> Unit,
     onDeleteHousekeepingTask: (HousekeepingTaskEntity) -> Unit,
@@ -90,14 +106,20 @@ fun RoomsOpsScreen(
     onDeleteMaintenanceTicket: (MaintenanceTicketEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val today = remember { todayIso() }
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var floorFilter by remember { mutableIntStateOf(0) } // 0 = All
     var roomStatusFilter by remember { mutableStateOf("all") }
+    var hkViewMode by remember { mutableStateOf(HousekeepingViewMode.SCHEDULE) }
     var hkStatusFilter by remember { mutableStateOf("all") }
+    var hkDateFilter by remember { mutableStateOf("all") }
+    var hkStaffFilter by remember { mutableStateOf<String?>(null) }
     var maintFilter by remember { mutableStateOf("all") }
 
-    // Fix: track by room ID so sheet always reflects live DB state
+    // Track by ID so sheets always reflect live Room DB state
     var qrRoomId by remember { mutableStateOf<String?>(null) }
+    var selectedHkTaskId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteTask by remember { mutableStateOf<HousekeepingTaskEntity?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
     var taskPreselectRoom by remember { mutableStateOf<String?>(null) }
     var showTicketSheet by remember { mutableStateOf(false) }
@@ -290,98 +312,198 @@ fun RoomsOpsScreen(
             }
 
             1 -> {
-                val filteredTasks = housekeepingTasks.filter { hkStatusFilter == "all" || it.status == hkStatusFilter }
+                val hkSummary = remember(rooms, housekeepingTasks, housekeepingChecklistItems) {
+                    HousekeepingTracker.summarize(rooms, housekeepingTasks, housekeepingChecklistItems)
+                }
+                val checksByTask = remember(housekeepingChecklistItems) {
+                    housekeepingChecklistItems.groupBy { it.taskId }
+                }
+                val roomsByNumber = remember(rooms) {
+                    rooms.associateBy { it.number }
+                }
+                val staffWorkload = remember(housekeepingTasks) {
+                    HousekeepingTracker.buildStaffWorkload(housekeepingTasks)
+                }
+                val filteredTasks = remember(housekeepingTasks, hkStatusFilter, hkDateFilter, hkStaffFilter, today) {
+                    HousekeepingTracker.filterAndSortTasks(
+                        tasks = housekeepingTasks,
+                        statusFilter = hkStatusFilter,
+                        dateFilter = hkDateFilter,
+                        staffFilter = hkStaffFilter,
+                        todayIso = today
+                    )
+                }
+                val tasksByShift = remember(filteredTasks) {
+                    filteredTasks.groupBy { HousekeepingShift.fromId(it.shift) }
+                        .toSortedMap(compareBy { it.order })
+                }
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            listOf("all" to "All (${housekeepingTasks.size})", "Pending" to "Pending", "In Progress" to "In Progress", "Completed" to "Clean", "Inspected" to "Inspected").forEach { (k, label) ->
-                                FilterChip(selected = hkStatusFilter == k, onClick = { hkStatusFilter = k }, label = { Text(label) })
+                        HousekeepingSummaryStrip(summary = hkSummary)
+                    }
+
+                    // View mode switcher: Schedule | Room Status | Staff
+                    item {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            HousekeepingViewMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = hkViewMode == mode,
+                                    onClick = { hkViewMode = mode },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("hk_mode_${mode.name.lowercase()}")
+                                )
+                            }
+                            if (!hkStaffFilter.isNullOrBlank()) {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { hkStaffFilter = null },
+                                    label = { Text("Staff: $hkStaffFilter ×") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
                             }
                         }
                     }
 
-                    if (filteredTasks.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Rounded.CleaningServices,
-                                title = "No housekeeping tasks here",
-                                subtitle = "Tap + Task to dispatch turnover or turndown service."
-                            )
-                        }
-                    } else {
-                        items(filteredTasks, key = { it.id }) { task ->
-                            val progress = if (task.checklistTotal > 0) task.checklistCompleted.toFloat() / task.checklistTotal else 0f
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                            Text("Room ${task.roomNumber} · ${task.taskType}", style = MaterialTheme.typography.titleMedium)
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            StatusPill(task.priority, roomStatusTone(task.priority))
-                                            IconButton(onClick = { onDeleteHousekeepingTask(task) }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove task", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                            }
+                    when (hkViewMode) {
+                        HousekeepingViewMode.SCHEDULE -> {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        listOf("all" to "All Dates", "today" to "Today", "upcoming" to "Upcoming").forEach { (k, label) ->
+                                            FilterChip(
+                                                selected = hkDateFilter == k,
+                                                onClick = { hkDateFilter = k },
+                                                label = { Text(label) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
                                         }
                                     }
-                                    Text(
-                                        "Assigned: ${task.assignee} · ${relativeTimeAgo(task.updatedAt)}${if (task.notes.isNotBlank()) " · ${task.notes}" else ""}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(6.dp))
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = { onUpdateHousekeepingChecklist(task, task.checklistCompleted - 1) },
-                                                enabled = task.checklistCompleted > 0
-                                            ) {
-                                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease checklist", modifier = Modifier.size(18.dp))
-                                            }
-                                            StatusPill("${task.checklistCompleted}/${task.checklistTotal} done", roomStatusTone(task.status))
-                                            IconButton(
-                                                onClick = { onUpdateHousekeepingChecklist(task, task.checklistCompleted + 1) },
-                                                enabled = task.checklistCompleted < task.checklistTotal
-                                            ) {
-                                                Icon(Icons.Rounded.Add, contentDescription = "Increase checklist", modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                        if (task.status != "Inspected") {
-                                            OutlinedButton(onClick = { onAdvanceHousekeepingTask(task) }) {
-                                                Text(
-                                                    when (task.status) {
-                                                        "Pending" -> "Start"
-                                                        "In Progress" -> "Clean"
-                                                        else -> "Inspect"
-                                                    }
-                                                )
-                                            }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                        listOf(
+                                            "all" to "All (${housekeepingTasks.size})",
+                                            "Pending" to "Pending (${hkSummary.pendingTasks})",
+                                            "In Progress" to "In Progress (${hkSummary.inProgressTasks})",
+                                            "Completed" to "Clean (${hkSummary.completedTasks})",
+                                            "Inspected" to "Inspected (${hkSummary.inspectedTasks})"
+                                        ).forEach { (k, label) ->
+                                            FilterChip(
+                                                selected = hkStatusFilter == k,
+                                                onClick = { hkStatusFilter = k },
+                                                label = { Text(label) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
                                         }
                                     }
                                 }
                             }
+
+                            if (filteredTasks.isEmpty()) {
+                                item {
+                                    EmptyStateCard(
+                                        icon = Icons.Rounded.CleaningServices,
+                                        title = "No scheduled tasks here",
+                                        subtitle = "Clear filters or tap + Task to schedule a cleaning shift."
+                                    )
+                                }
+                            } else {
+                                tasksByShift.forEach { (shift, shiftTasks) ->
+                                    item(key = "shift_${shift.id}") {
+                                        HousekeepingShiftHeader(
+                                            shift = shift,
+                                            taskCount = shiftTasks.size,
+                                            totalMinutes = shiftTasks.sumOf { it.estimatedMinutes }
+                                        )
+                                    }
+                                    items(shiftTasks, key = { it.id }) { task ->
+                                        HousekeepingScheduleCard(
+                                            task = task,
+                                            room = roomsByNumber[task.roomNumber],
+                                            checklistItems = checksByTask[task.id].orEmpty(),
+                                            todayIso = today,
+                                            onOpenDetail = { selectedHkTaskId = task.id },
+                                            onAdvance = { onAdvanceHousekeepingTask(task) },
+                                            onRequestDelete = { pendingDeleteTask = task }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HousekeepingViewMode.ROOMS -> {
+                            val groupedRooms = rooms.groupBy { it.floor }.toSortedMap()
+                            item {
+                                Text(
+                                    "Live Room Cleanliness Board · Tap Dirty / Clean / Inspected to update Room DB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            groupedRooms.forEach { (floor, floorRooms) ->
+                                item(key = "hk_floor_$floor") {
+                                    Text(
+                                        "FLOOR $floor (${floorRooms.size} ROOMS)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                                items(floorRooms, key = { "hk_rm_${it.id}" }) { room ->
+                                    val activeTask = housekeepingTasks.firstOrNull {
+                                        it.roomNumber == room.number && it.status in setOf("Pending", "In Progress")
+                                    } ?: housekeepingTasks.firstOrNull { it.roomNumber == room.number }
+                                    HousekeepingRoomStatusCard(
+                                        room = room,
+                                        activeTask = activeTask,
+                                        onSetCleanliness = { status, clean -> onUpdateRoomStatus(room, status, clean) },
+                                        onOpenTask = { t -> selectedHkTaskId = t.id },
+                                        onScheduleTask = {
+                                            taskPreselectRoom = room.number
+                                            showTaskSheet = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        HousekeepingViewMode.STAFF -> {
+                            item {
+                                Text(
+                                    "Tap any team member to filter their assigned cleaning schedule.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (staffWorkload.isEmpty()) {
+                                item {
+                                    EmptyStateCard(
+                                        icon = Icons.Rounded.CleaningServices,
+                                        title = "No staff assignments yet",
+                                        subtitle = "Schedule a room cleaning task to assign housekeeping staff."
+                                    )
+                                }
+                            } else {
+                                items(staffWorkload, key = { it.staffName }) { wl ->
+                                    HousekeepingStaffCard(
+                                        workload = wl,
+                                        isFiltered = hkStaffFilter.equals(wl.staffName, ignoreCase = true),
+                                        onSelect = {
+                                            hkStaffFilter = if (hkStaffFilter.equals(wl.staffName, ignoreCase = true)) null else wl.staffName
+                                            hkViewMode = HousekeepingViewMode.SCHEDULE
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
+
                     item { Spacer(modifier = Modifier.height(12.dp)) }
                 }
             }
@@ -500,6 +622,64 @@ fun RoomsOpsScreen(
         }
     }
 
+    val liveHkTask = selectedHkTaskId?.let { id -> housekeepingTasks.firstOrNull { it.id == id } }
+    if (liveHkTask != null) {
+        val taskRoom = rooms.firstOrNull { it.number == liveHkTask.roomNumber }
+        val taskChecks = housekeepingChecklistItems.filter { it.taskId == liveHkTask.id }.sortedBy { it.sortOrder }
+        ModalBottomSheet(
+            onDismissRequest = { selectedHkTaskId = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            HousekeepingDetailSheet(
+                task = liveHkTask,
+                room = taskRoom,
+                checklistItems = taskChecks,
+                onUpdateScheduleAndAssignment = { staff, shift, date, time, mins, prio, notes ->
+                    onUpdateHousekeepingScheduleAndAssignment(liveHkTask, staff, shift, date, time, mins, prio, notes)
+                },
+                onToggleChecklistItem = onToggleChecklistItem,
+                onSetItemInspection = onSetItemInspection,
+                onAddChecklistItem = { cat, label -> onAddChecklistItem(liveHkTask, cat, label) },
+                onDeleteChecklistItem = onDeleteChecklistItem,
+                onCompleteInspection = { inspector, notes, approve ->
+                    onCompleteInspection(liveHkTask, inspector, notes, approve)
+                },
+                onDeleteTask = {
+                    onDeleteHousekeepingTask(liveHkTask)
+                    selectedHkTaskId = null
+                },
+                onClose = { selectedHkTaskId = null }
+            )
+        }
+    }
+
+    pendingDeleteTask?.let { task ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTask = null },
+            title = { Text("Delete Housekeeping Task?") },
+            text = { Text("Remove ${task.taskType} schedule and checklist for Room ${task.roomNumber}?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteHousekeepingTask(task)
+                        pendingDeleteTask = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteTask = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showTaskSheet) {
         ModalBottomSheet(
             onDismissRequest = { showTaskSheet = false },
@@ -509,8 +689,8 @@ fun RoomsOpsScreen(
                 rooms = rooms,
                 initialRoomNumber = taskPreselectRoom,
                 onCancel = { showTaskSheet = false },
-                onSave = { rm, type, prio, assignee, notes ->
-                    onAddHousekeepingTask(rm, type, prio, assignee, notes)
+                onSave = { rm, type, prio, assignee, notes, date, shift, time, mins ->
+                    onAddHousekeepingTask(rm, type, prio, assignee, notes, date, shift, time, mins)
                     showTaskSheet = false
                 }
             )

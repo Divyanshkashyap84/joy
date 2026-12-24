@@ -22,6 +22,7 @@ class PreferencesRepository(private val context: Context) {
     private val keyGuideCompleted = booleanPreferencesKey("app_guide_completed")
     private val keyDashboardFullPulse = booleanPreferencesKey("dashboard_full_pulse")
     private val keyRoleAuthJson = stringPreferencesKey("role_auth_store_json")
+    private val keyDailyBriefingJson = stringPreferencesKey("daily_briefing_json")
 
     val activeRole: Flow<StaffRole> = context.hotelPrefsDataStore.data.map { prefs ->
         val raw = prefs[keyRole] ?: StaffRole.GENERAL_MANAGER.name
@@ -68,6 +69,10 @@ class PreferencesRepository(private val context: Context) {
 
     val roleAuthJson: Flow<String?> = context.hotelPrefsDataStore.data.map { prefs ->
         prefs[keyRoleAuthJson]
+    }
+
+    val dailyBriefingJson: Flow<String?> = context.hotelPrefsDataStore.data.map { prefs ->
+        prefs[keyDailyBriefingJson]
     }
 
     suspend fun setRole(role: StaffRole) {
@@ -128,5 +133,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveRoleAuthJson(json: String) {
         context.hotelPrefsDataStore.edit { it[keyRoleAuthJson] = json }
+    }
+
+    suspend fun saveDailyBriefingJson(json: String) {
+        context.hotelPrefsDataStore.edit { it[keyDailyBriefingJson] = json }
+    }
+
+    suspend fun clearDailyBriefingJson() {
+        context.hotelPrefsDataStore.edit { it.remove(keyDailyBriefingJson) }
     }
 }

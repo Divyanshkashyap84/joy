@@ -14,12 +14,15 @@ import com.aistudio.aihotelos.data.ChannelManagerEngine
 import com.aistudio.aihotelos.data.ChannelManagerState
 import com.aistudio.aihotelos.data.ChatMessageEntity
 import com.aistudio.aihotelos.data.CityEventEntity
+import com.aistudio.aihotelos.data.DailyExecutiveBriefing
 import com.aistudio.aihotelos.data.RoleAuthManager
 import com.aistudio.aihotelos.data.RoleAuthStoreState
 import com.aistudio.aihotelos.data.DiningOrderEntity
 import com.aistudio.aihotelos.data.GemmaLoadState
 import com.aistudio.aihotelos.data.GemmaLocalOpsRouter
 import com.aistudio.aihotelos.data.GuestEntity
+import com.aistudio.aihotelos.data.HousekeepingChecklistItemEntity
+import com.aistudio.aihotelos.data.HousekeepingShift
 import com.aistudio.aihotelos.data.HousekeepingTaskEntity
 import com.aistudio.aihotelos.data.InventoryProtectionConfig
 import com.aistudio.aihotelos.data.LocalOpsActionProposal
@@ -33,6 +36,7 @@ import com.aistudio.aihotelos.data.OpsCommandPreview
 import com.aistudio.aihotelos.data.PromotionRule
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.ReservationEntity
+import com.aistudio.aihotelos.data.ReservationTracker
 import com.aistudio.aihotelos.data.RevenueRecommendationEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.data.ScannedGuestDraft
@@ -48,6 +52,7 @@ import com.aistudio.aihotelos.util.calculateHospitalityGst
 import com.aistudio.aihotelos.util.dayOffsetIso
 import com.aistudio.aihotelos.util.formatInr
 import com.aistudio.aihotelos.util.nightsBetween
+import com.aistudio.aihotelos.util.todayIso
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -60,6 +65,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -75,6 +81,13 @@ sealed interface AiTaskState {
     data object Loading : AiTaskState
     data class Streaming(val partialText: String) : AiTaskState
     data class Error(val message: String) : AiTaskState
+}
+
+sealed interface DailyBriefingState {
+    data object Idle : DailyBriefingState
+    data object Loading : DailyBriefingState
+    data class Ready(val briefing: DailyExecutiveBriefing) : DailyBriefingState
+    data class Error(val message: String, val cached: DailyExecutiveBriefing? = null) : DailyBriefingState
 }
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -133,6 +146,9 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
     val housekeepingTasks: StateFlow<List<HousekeepingTaskEntity>> = repo.housekeepingTasks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val housekeepingChecklistItems: StateFlow<List<HousekeepingChecklistItemEntity>> = repo.housekeepingChecklistItems
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val maintenanceTickets: StateFlow<List<MaintenanceTicketEntity>> = repo.maintenanceTickets
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -179,6 +195,15 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _insightsState = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
     val insightsState: StateFlow<AiTaskState> = _insightsState.asStateFlow()
+
+    val cachedDailyBriefing: StateFlow<DailyExecutiveBriefing?> = prefs.dailyBriefingJson
+        .map { DailyExecutiveBriefing.fromJsonString(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _dailyBriefingState = MutableStateFlow<DailyBriefingState>(DailyBriefingState.Idle)
+    val dailyBriefingState: StateFlow<DailyBriefingState> = _dailyBriefingState.asStateFlow()
+
+    private var autoBriefingAttemptedDate: String? = null
 
     private val _marketScanState = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
     val marketScanState: StateFlow<AiTaskState> = _marketScanState.asStateFlow()
@@ -397,14 +422,27 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
         adults: Int,
         children: Int,
         source: String,
-        notes: String
+        notes: String,
+        checkInImmediately: Boolean = true
     ) = guardWrite(frontDeskRoles) { role ->
-        val created = repo.createReservation(guest, room, checkIn, checkOut, adults, children, source, notes, role)
+        val created = repo.createReservation(
+            guest = guest,
+            room = room,
+            checkIn = checkIn,
+            checkOut = checkOut,
+            adults = adults,
+            children = children,
+            source = source,
+            notes = notes,
+            actorRole = role,
+            checkInImmediately = checkInImmediately
+        )
         val freshRooms = repo.getAllRoomsSnapshot()
         updateChannelState { st ->
             ChannelManagerEngine.publishReservationInventoryEvent(st, created.reference, "New Booking", freshRooms)
         }
-        _toast.tryEmit("Booking ${created.reference} confirmed for ${guest.fullName} · Room ${room.number}")
+        val statusLabel = ReservationTracker.statusDisplayLabel(created.status)
+        _toast.tryEmit("Booking ${created.reference} ($statusLabel) for ${guest.fullName} · Room ${room.number}")
     }
 
     fun updateReservationStatus(reservation: ReservationEntity, status: String) = guardWrite(frontDeskRoles) { role ->
@@ -413,7 +451,12 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
         updateChannelState { st ->
             ChannelManagerEngine.publishReservationInventoryEvent(st, reservation.reference, status.replace('_', ' '), freshRooms)
         }
-        _toast.tryEmit("${reservation.reference} updated to ${status.replace('_', ' ')}")
+        _toast.tryEmit("${reservation.reference} updated to ${ReservationTracker.statusDisplayLabel(status)}")
+    }
+
+    fun extendReservationStay(reservation: ReservationEntity, additionalNights: Int) = guardWrite(frontDeskRoles) { role ->
+        val updated = repo.extendReservationStay(reservation, additionalNights, role)
+        _toast.tryEmit("${updated.reference} extended +${additionalNights}N · check-out ${updated.checkOut}")
     }
 
     fun reassignReservationRoom(reservation: ReservationEntity, newRoom: RoomEntity) = guardWrite(frontDeskRoles) { role ->
@@ -447,9 +490,84 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
         _toast.tryEmit("Room ${room.number} tariff & notes saved")
     }
 
-    fun addHousekeepingTask(roomNumber: String, taskType: String, priority: String, assignee: String, notes: String) = guardWrite(roomOpsRoles) { role ->
-        repo.addHousekeepingTask(roomNumber, taskType, priority, assignee, notes, role)
-        _toast.tryEmit("Housekeeping task created for Room $roomNumber")
+    fun addHousekeepingTask(
+        roomNumber: String,
+        taskType: String,
+        priority: String,
+        assignee: String,
+        notes: String,
+        scheduledDate: String = todayIso(),
+        shift: String = HousekeepingShift.defaultForTaskType(taskType).id,
+        scheduledTime: String = HousekeepingShift.defaultTimeFor(HousekeepingShift.fromId(shift)),
+        estimatedMinutes: Int = HousekeepingShift.defaultDurationMinutes(taskType)
+    ) = guardWrite(roomOpsRoles) { role ->
+        repo.addHousekeepingTask(
+            roomNumber = roomNumber,
+            taskType = taskType,
+            priority = priority,
+            assignee = assignee,
+            notes = notes,
+            actorRole = role,
+            scheduledDate = scheduledDate,
+            shift = shift,
+            scheduledTime = scheduledTime,
+            estimatedMinutes = estimatedMinutes
+        )
+        _toast.tryEmit("Scheduled $taskType for Room $roomNumber ($shift $scheduledTime)")
+    }
+
+    fun updateHousekeepingScheduleAndAssignment(
+        task: HousekeepingTaskEntity,
+        assignee: String,
+        shift: String,
+        scheduledDate: String,
+        scheduledTime: String,
+        estimatedMinutes: Int,
+        priority: String,
+        notes: String
+    ) = guardWrite(roomOpsRoles) { role ->
+        repo.updateHousekeepingScheduleAndAssignment(
+            task = task,
+            assignee = assignee,
+            shift = shift,
+            scheduledDate = scheduledDate,
+            scheduledTime = scheduledTime,
+            estimatedMinutes = estimatedMinutes,
+            priority = priority,
+            notes = notes,
+            actorRole = role
+        )
+        _toast.tryEmit("Updated schedule & assignment for Room ${task.roomNumber}")
+    }
+
+    fun toggleHousekeepingChecklistItem(item: HousekeepingChecklistItemEntity, isCompleted: Boolean) = guardWrite(roomOpsRoles) { role ->
+        repo.toggleHousekeepingChecklistItem(item, isCompleted, role)
+    }
+
+    fun setHousekeepingItemInspection(item: HousekeepingChecklistItemEntity, passed: Boolean?) = guardWrite(roomOpsRoles) { role ->
+        repo.setHousekeepingItemInspection(item, passed, role)
+    }
+
+    fun addHousekeepingChecklistItem(task: HousekeepingTaskEntity, category: String, label: String) = guardWrite(roomOpsRoles) { role ->
+        repo.addHousekeepingChecklistItem(task, category, label, role)
+        _toast.tryEmit("Checklist item added to Room ${task.roomNumber}")
+    }
+
+    fun deleteHousekeepingChecklistItem(item: HousekeepingChecklistItemEntity) = guardWrite(roomOpsRoles) { role ->
+        repo.deleteHousekeepingChecklistItem(item, role)
+    }
+
+    fun completeHousekeepingInspection(
+        task: HousekeepingTaskEntity,
+        inspectorName: String,
+        notes: String,
+        approve: Boolean
+    ) = guardWrite(roomOpsRoles) { role ->
+        repo.completeHousekeepingInspection(task, inspectorName, notes, approve, role)
+        _toast.tryEmit(
+            if (approve) "Room ${task.roomNumber} approved & marked Inspected"
+            else "Room ${task.roomNumber} flagged for rework"
+        )
     }
 
     fun updateHousekeepingChecklist(task: HousekeepingTaskEntity, completed: Int) = guardWrite(roomOpsRoles) { role ->
@@ -755,6 +873,68 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissInsightsError() {
         _insightsState.value = AiTaskState.Idle
+    }
+
+    fun autoGenerateDailyBriefingIfNeeded() {
+        if (isDemoMode.value || rooms.value.isEmpty()) return
+        val today = todayIso()
+        if (autoBriefingAttemptedDate == today || _dailyBriefingState.value is DailyBriefingState.Loading) return
+        autoBriefingAttemptedDate = today
+        viewModelScope.launch {
+            val cached = DailyExecutiveBriefing.fromJsonString(prefs.dailyBriefingJson.first())
+            if (cached != null && cached.forDate == today) {
+                if (_dailyBriefingState.value is DailyBriefingState.Idle) {
+                    _dailyBriefingState.value = DailyBriefingState.Ready(cached)
+                }
+                return@launch
+            }
+            refreshDailyBriefing(isAutomatic = true)
+        }
+    }
+
+    fun refreshDailyBriefing(isAutomatic: Boolean = false) {
+        if (isDemoMode.value) {
+            if (!isAutomatic) {
+                _toast.tryEmit("View-only demo mode is active. Switch off to refresh briefing.")
+            }
+            return
+        }
+        if (_dailyBriefingState.value is DailyBriefingState.Loading) return
+        val previous = cachedDailyBriefing.value
+        viewModelScope.launch {
+            _dailyBriefingState.value = DailyBriefingState.Loading
+            try {
+                val briefing = repo.generateDailyExecutiveBriefing()
+                prefs.saveDailyBriefingJson(briefing.toJsonString())
+                _dailyBriefingState.value = DailyBriefingState.Ready(briefing)
+                if (!isAutomatic) {
+                    _toast.tryEmit("Daily summary updated (${briefing.modelUsed})")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Daily executive briefing timed out", e)
+                _dailyBriefingState.value = DailyBriefingState.Error(
+                    message = "Gemini timed out while summarizing today's hotel data. Please try again.",
+                    cached = previous
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Daily executive briefing failed", e)
+                _dailyBriefingState.value = DailyBriefingState.Error(
+                    message = e.localizedMessage ?: "Unable to reach Firebase AI Gemini service.",
+                    cached = previous
+                )
+            }
+        }
+    }
+
+    fun dismissDailyBriefingError() {
+        val cached = cachedDailyBriefing.value
+        _dailyBriefingState.value = if (cached != null) {
+            DailyBriefingState.Ready(cached)
+        } else {
+            DailyBriefingState.Idle
+        }
     }
 
     // --- Market Intelligence AI Actions ---

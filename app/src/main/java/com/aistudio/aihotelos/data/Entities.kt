@@ -116,14 +116,31 @@ data class InvoiceEntity(
 data class HousekeepingTaskEntity(
     @PrimaryKey val id: String,
     val roomNumber: String,
-    val taskType: String,       // Turnover | Stayover | Deep Clean | Inspection
+    val taskType: String,       // Turnover | Stayover | Deep Clean | Inspection | VIP Turndown
     val priority: String,       // Urgent | High | Normal | Low
     val status: String,         // Pending | In Progress | Completed | Inspected
     val assignee: String,
     val notes: String = "",
     val checklistCompleted: Int = 0,
     val checklistTotal: Int = 5,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val scheduledDate: String = "",
+    val shift: String = "Morning",       // Morning | Afternoon | Evening | Night
+    val scheduledTime: String = "09:30",
+    val estimatedMinutes: Int = 30,
+    val inspectorName: String = "",
+    val inspectionNotes: String = ""
+)
+
+@Entity(tableName = "housekeeping_checklist_items")
+data class HousekeepingChecklistItemEntity(
+    @PrimaryKey val id: String,
+    val taskId: String,
+    val category: String,       // Bedroom | Bathroom | Amenities | Minibar | Safety & QR
+    val label: String,
+    val isCompleted: Boolean = false,
+    val passedInspection: Boolean? = null, // null = pending review, true = pass, false = fail
+    val sortOrder: Int = 0
 )
 
 @Entity(tableName = "maintenance_tickets")

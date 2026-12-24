@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,21 +44,27 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.aistudio.aihotelos.data.HousekeepingShift
+import com.aistudio.aihotelos.data.HousekeepingTracker
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.ui.components.DeterministicQrCode
 import com.aistudio.aihotelos.ui.components.PillTone
 import com.aistudio.aihotelos.ui.components.StatusPill
+import com.aistudio.aihotelos.util.dayOffsetIso
 import com.aistudio.aihotelos.util.formatInr
+import com.aistudio.aihotelos.util.shortDate
 
 @Composable
 internal fun RoomQrSheetContent(
@@ -243,14 +250,24 @@ internal fun NewHousekeepingSheet(
     rooms: List<RoomEntity>,
     initialRoomNumber: String? = null,
     onCancel: () -> Unit,
-    onSave: (String, String, String, String, String) -> Unit
+    onSave: (String, String, String, String, String, String, String, String, Int) -> Unit
 ) {
+    val today = remember { dayOffsetIso(0) }
+    val tomorrow = remember { dayOffsetIso(1) }
+    val plusTwo = remember { dayOffsetIso(2) }
+
     var selectedRoomNum by remember(initialRoomNumber) { mutableStateOf(initialRoomNumber ?: rooms.firstOrNull()?.number ?: "101") }
     var roomExpanded by remember { mutableStateOf(false) }
     var taskType by remember { mutableStateOf("Turnover") }
     var priority by remember { mutableStateOf("High") }
     var assignee by remember { mutableStateOf("Kavita R.") }
+    var scheduledDate by remember { mutableStateOf(today) }
+    var shift by remember { mutableStateOf(HousekeepingShift.MORNING.id) }
+    var scheduledTime by remember { mutableStateOf("09:30") }
+    var estMinutes by remember { mutableIntStateOf(40) }
     var notes by remember { mutableStateOf("") }
+
+    val templateCount = remember(taskType) { HousekeepingTracker.templateForTaskType(taskType).size }
 
     Column(
         modifier = Modifier
@@ -259,7 +276,7 @@ internal fun NewHousekeepingSheet(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Dispatch Housekeeping Task", style = MaterialTheme.typography.headlineMedium)
+        Text("Schedule Housekeeping Task", style = MaterialTheme.typography.headlineMedium)
 
         ExposedDropdownMenuBox(expanded = roomExpanded, onExpandedChange = { roomExpanded = it }) {
             OutlinedTextField(
@@ -280,32 +297,116 @@ internal fun NewHousekeepingSheet(
             }
         }
 
+        Text("Task Type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             listOf("Turnover", "Stayover", "Deep Clean", "Inspection", "VIP Turndown").forEach { t ->
-                FilterChip(selected = taskType == t, onClick = { taskType = t }, label = { Text(t) })
+                FilterChip(
+                    selected = taskType == t,
+                    onClick = {
+                        taskType = t
+                        val defaultShift = HousekeepingShift.defaultForTaskType(t)
+                        shift = defaultShift.id
+                        scheduledTime = HousekeepingShift.defaultTimeFor(defaultShift)
+                        estMinutes = HousekeepingShift.defaultDurationMinutes(t)
+                    },
+                    label = { Text(t) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "Auto-creates a $templateCount-item $taskType inspection checklist in Room DB.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        Text("Cleaning Schedule", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(today to "Today", tomorrow to "Tomorrow", plusTwo to shortDate(plusTwo)).forEach { (d, lbl) ->
+                FilterChip(
+                    selected = scheduledDate == d,
+                    onClick = { scheduledDate = d },
+                    label = { Text(lbl) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            HousekeepingShift.entries.forEach { s ->
+                FilterChip(
+                    selected = shift == s.id,
+                    onClick = {
+                        shift = s.id
+                        scheduledTime = HousekeepingShift.defaultTimeFor(s)
+                    },
+                    label = { Text(s.id) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            HousekeepingTracker.timeSlotOptions.forEach { t ->
+                FilterChip(
+                    selected = scheduledTime == t,
+                    onClick = { scheduledTime = t },
+                    label = { Text(t) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            HousekeepingTracker.durationOptions.forEach { m ->
+                FilterChip(
+                    selected = estMinutes == m,
+                    onClick = { estMinutes = m },
+                    label = { Text("${m}m") },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+
+        Text("Priority", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             listOf("Urgent", "High", "Normal", "Low").forEach { p ->
-                FilterChip(selected = priority == p, onClick = { priority = p }, label = { Text(p) })
+                FilterChip(
+                    selected = priority == p,
+                    onClick = { priority = p },
+                    label = { Text(p) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
 
         Text("Assign Staff", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            listOf("Kavita R.", "Deepak M.", "Sunita P.", "Neha K.", "Ramesh T.").forEach { s ->
-                FilterChip(selected = assignee == s, onClick = { assignee = s }, label = { Text(s) })
+            HousekeepingTracker.defaultStaffRoster.forEach { s ->
+                FilterChip(
+                    selected = assignee == s,
+                    onClick = { assignee = s },
+                    label = { Text(s) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
         OutlinedTextField(value = assignee, onValueChange = { assignee = it }, label = { Text("Or enter staff name") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Checklist notes") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Special instructions / notes") }, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Cancel") }
             Button(
-                onClick = { onSave(selectedRoomNum, taskType, priority, assignee.trim(), notes.trim()) },
+                onClick = {
+                    onSave(selectedRoomNum, taskType, priority, assignee.trim(), notes.trim(), scheduledDate, shift, scheduledTime, estMinutes)
+                },
                 enabled = selectedRoomNum.isNotBlank(),
-                modifier = Modifier.weight(1f)
-            ) { Text("Dispatch") }
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hk_dispatch_submit_button")
+            ) { Text("Schedule") }
         }
     }
 }

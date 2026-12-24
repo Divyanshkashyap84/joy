@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +66,8 @@ import com.aistudio.aihotelos.data.GuestEntity
 import com.aistudio.aihotelos.data.InvoiceEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.ReservationEntity
+import com.aistudio.aihotelos.data.ReservationFilter
+import com.aistudio.aihotelos.data.ReservationTracker
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.ui.components.EmptyStateCard
 import com.aistudio.aihotelos.ui.components.GuestFlagsRow
@@ -78,6 +81,7 @@ import com.aistudio.aihotelos.util.formatInr
 import com.aistudio.aihotelos.util.formatInrExact
 import com.aistudio.aihotelos.util.nightsBetween
 import com.aistudio.aihotelos.util.shortDate
+import com.aistudio.aihotelos.util.todayIso
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,9 +92,10 @@ fun DeskScreen(
     invoices: List<InvoiceEntity>,
     propertyConfig: PropertyConfigEntity?,
     initialTab: Int = 0,
-    onCreateReservation: (GuestEntity, RoomEntity, String, String, Int, Int, String, String) -> Unit,
+    onCreateReservation: (GuestEntity, RoomEntity, String, String, Int, Int, String, String, Boolean) -> Unit,
     onUpdateReservationStatus: (ReservationEntity, String) -> Unit,
     onReassignReservationRoom: (ReservationEntity, RoomEntity) -> Unit,
+    onExtendReservationStay: (ReservationEntity, Int) -> Unit = { _, _ -> },
     onSaveGuest: (GuestEntity) -> Unit,
     onDeleteGuest: (GuestEntity) -> Unit,
     onCreateManualInvoice: (String, String, Double, Int, String, Boolean) -> Unit,
@@ -99,14 +104,16 @@ fun DeskScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val today = remember { todayIso() }
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var search by remember { mutableStateOf("") }
-    var statusFilter by remember { mutableStateOf("all") }
+    var selectedResFilter by remember { mutableStateOf(ReservationFilter.ALL) }
     var guestFilter by remember { mutableStateOf("all") }
     var invoiceFilter by remember { mutableStateOf("all") }
     var showBookingSheet by remember { mutableStateOf(false) }
     var bookingGuest by remember { mutableStateOf<GuestEntity?>(null) }
     var selectedReservationId by remember { mutableStateOf<String?>(null) }
+    var pendingStatusAction by remember { mutableStateOf<Pair<ReservationEntity, String>?>(null) }
     var showGuestSheet by remember { mutableStateOf(false) }
     var editingGuest by remember { mutableStateOf<GuestEntity?>(null) }
     var showInvoiceSheet by remember { mutableStateOf(false) }
@@ -172,15 +179,32 @@ fun DeskScreen(
 
         when (selectedTab) {
             0 -> {
-                val filtered = reservations.filter { r ->
-                    val matchesFilter = statusFilter == "all" || r.status == statusFilter
-                    val q = search.trim().lowercase()
-                    val matchesSearch = q.isEmpty() ||
-                        r.guestName.lowercase().contains(q) ||
-                        r.reference.lowercase().contains(q) ||
-                        r.roomType.lowercase().contains(q) ||
-                        (r.roomNumber?.contains(q) == true)
-                    matchesFilter && matchesSearch
+                val resSummary = remember(reservations, today) {
+                    ReservationTracker.summarize(reservations, today)
+                }
+                val filtered = remember(reservations, selectedResFilter, search, today) {
+                    ReservationTracker.filterAndSort(reservations, selectedResFilter, search, today)
+                }
+                val visibleFilters = remember(resSummary, selectedResFilter) {
+                    listOf(
+                        ReservationFilter.ALL,
+                        ReservationFilter.ARRIVALS,
+                        ReservationFilter.DUE_OUT,
+                        ReservationFilter.OVERDUE,
+                        ReservationFilter.PENDING,
+                        ReservationFilter.CONFIRMED,
+                        ReservationFilter.IN_HOUSE,
+                        ReservationFilter.DEPARTED,
+                        ReservationFilter.NO_SHOW,
+                        ReservationFilter.CANCELLED
+                    ).filter { f ->
+                        when (f) {
+                            ReservationFilter.OVERDUE,
+                            ReservationFilter.PENDING,
+                            ReservationFilter.NO_SHOW -> resSummary.countFor(f) > 0 || selectedResFilter == f
+                            else -> true
+                        }
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -188,10 +212,17 @@ fun DeskScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
+                        ReservationStatusTrackerStrip(
+                            summary = resSummary,
+                            selectedFilter = selectedResFilter,
+                            onSelectFilter = { selectedResFilter = it }
+                        )
+                    }
+                    item {
                         OutlinedTextField(
                             value = search,
                             onValueChange = { search = it },
-                            placeholder = { Text("Search guest, room, type, or ref…") },
+                            placeholder = { Text("Search guest, room, type, source, or ref…") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
@@ -202,14 +233,14 @@ fun DeskScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            listOf(
-                                "all" to "All (${reservations.size})",
-                                "confirmed" to "Confirmed (${reservations.count { it.status == "confirmed" }})",
-                                "checked_in" to "In-House (${reservations.count { it.status == "checked_in" }})",
-                                "checked_out" to "Departed (${reservations.count { it.status == "checked_out" }})",
-                                "cancelled" to "Cancelled (${reservations.count { it.status == "cancelled" }})"
-                            ).forEach { (key, label) ->
-                                FilterChip(selected = statusFilter == key, onClick = { statusFilter = key }, label = { Text(label) })
+                            visibleFilters.forEach { filter ->
+                                val count = resSummary.countFor(filter)
+                                FilterChip(
+                                    selected = selectedResFilter == filter,
+                                    onClick = { selectedResFilter = filter },
+                                    label = { Text("${filter.label} ($count)") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("res_filter_${filter.id}")
+                                )
                             }
                         }
                     }
@@ -219,17 +250,19 @@ fun DeskScreen(
                             EmptyStateCard(
                                 icon = Icons.Rounded.CalendarMonth,
                                 title = "No matching reservations",
-                                subtitle = "Try clearing filters or create a walk-in booking from the Desk."
+                                subtitle = "Try clearing filters or create a new room booking from the Desk."
                             )
                         }
                     } else {
                         items(filtered, key = { it.id }) { res ->
                             ReservationCard(
                                 reservation = res,
+                                todayIso = today,
                                 onOpenDetail = { selectedReservationId = res.id },
+                                onConfirmBooking = { onUpdateReservationStatus(res, "confirmed") },
                                 onCheckIn = { onUpdateReservationStatus(res, "checked_in") },
                                 onCheckOut = { onUpdateReservationStatus(res, "checked_out") },
-                                onCancel = { onUpdateReservationStatus(res, "cancelled") }
+                                onRequestCancel = { pendingStatusAction = res to "cancelled" }
                             )
                         }
                     }
@@ -506,11 +539,12 @@ fun DeskScreen(
         ) {
             BookingDeskSheetContent(
                 guests = guests,
-                rooms = rooms.filter { it.status == "available" },
+                rooms = rooms.filter { it.status != "maintenance" && it.status != "out_of_service" },
+                existingReservations = reservations,
                 preselectedGuest = bookingGuest,
                 onCancel = { showBookingSheet = false },
-                onConfirm = { g, r, cIn, cOut, adults, children, source, notes ->
-                    onCreateReservation(g, r, cIn, cOut, adults, children, source, notes)
+                onConfirm = { g, r, cIn, cOut, adults, children, source, notes, checkInNow ->
+                    onCreateReservation(g, r, cIn, cOut, adults, children, source, notes, checkInNow)
                     showBookingSheet = false
                 }
             )
@@ -526,10 +560,14 @@ fun DeskScreen(
         ) {
             ReservationDetailSheet(
                 reservation = activeRes,
-                availableRooms = rooms.filter { it.status == "available" || it.id == activeRes.roomId },
+                todayIso = today,
+                availableRooms = rooms.filter { (it.status != "maintenance" && it.status != "out_of_service") || it.id == activeRes.roomId },
+                existingReservations = reservations,
                 linkedInvoice = linkedInv,
                 onReassignRoom = { rm -> onReassignReservationRoom(activeRes, rm) },
+                onExtendStay = { extraNights -> onExtendReservationStay(activeRes, extraNights) },
                 onStatusChange = { st -> onUpdateReservationStatus(activeRes, st) },
+                onRequestStatusConfirm = { st -> pendingStatusAction = activeRes to st },
                 onShare = {
                     val slip = """
                         ${propertyConfig?.propertyName ?: "Horizon Grand Heritage Hotel"}
@@ -538,7 +576,7 @@ fun DeskScreen(
                         Room: ${activeRes.roomNumber ?: "Assigned at check-in"} (${activeRes.roomType})
                         Dates: ${shortDate(activeRes.checkIn)} → ${shortDate(activeRes.checkOut)}
                         Total: ${formatInrExact(activeRes.totalWithTax)} (incl. ${activeRes.gstPercent}% GST)
-                        Status: ${activeRes.status.replace('_', ' ').uppercase()}
+                        Status: ${ReservationTracker.statusDisplayLabel(activeRes.status).uppercase()}
                     """.trimIndent()
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
@@ -549,6 +587,18 @@ fun DeskScreen(
                 onClose = { selectedReservationId = null }
             )
         }
+    }
+
+    pendingStatusAction?.let { (res, targetStatus) ->
+        ReservationStatusActionDialog(
+            reservation = res,
+            targetStatus = targetStatus,
+            onDismiss = { pendingStatusAction = null },
+            onConfirm = {
+                onUpdateReservationStatus(res, targetStatus)
+                pendingStatusAction = null
+            }
+        )
     }
 
     if (showGuestSheet) {
@@ -685,17 +735,34 @@ private fun InvoiceCard(
 @Composable
 private fun ReservationCard(
     reservation: ReservationEntity,
+    todayIso: String,
     onOpenDetail: () -> Unit,
+    onConfirmBooking: () -> Unit,
     onCheckIn: () -> Unit,
     onCheckOut: () -> Unit,
-    onCancel: () -> Unit
+    onRequestCancel: () -> Unit
 ) {
+    val urgency = ReservationTracker.urgencyBadgeLabel(reservation, todayIso)
+    val urgencyTone = when {
+        ReservationTracker.isOverdue(reservation, todayIso) -> PillTone.CORAL
+        ReservationTracker.isDueOutToday(reservation, todayIso) -> PillTone.AMBER
+        else -> PillTone.EMERALD
+    }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+        border = BorderStroke(
+            width = if (ReservationTracker.isOverdue(reservation, todayIso)) 1.5.dp else 1.dp,
+            color = if (ReservationTracker.isOverdue(reservation, todayIso)) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+            }
+        ),
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("reservation_card_${reservation.reference}")
             .clickable { onOpenDetail() }
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -707,16 +774,23 @@ private fun ReservationCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(reservation.guestName, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${reservation.reference} · ${reservation.roomType} ${reservation.roomNumber?.let { "(#$it)" } ?: ""} · ${reservation.adults}A${if (reservation.children > 0) " ${reservation.children}C" else ""}",
+                        "${reservation.reference} · ${reservation.roomType} ${reservation.roomNumber?.let { "(#$it)" } ?: "(Unassigned)"} · ${reservation.adults}A${if (reservation.children > 0) " ${reservation.children}C" else ""}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(modifier = Modifier.width(6.dp))
                 StatusPill(
-                    text = reservation.status.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                    text = ReservationTracker.statusDisplayLabel(reservation.status),
                     tone = roomStatusTone(reservation.status)
                 )
             }
+            if (urgency != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                StatusPill(text = urgency, tone = urgencyTone)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            ReservationProgressStepper(status = reservation.status, compact = true)
             Spacer(modifier = Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
@@ -730,14 +804,40 @@ private fun ReservationCard(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            if (reservation.status == "confirmed" || reservation.status == "checked_in") {
+            if (reservation.status in ReservationTracker.activeStatuses) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (reservation.status == "confirmed") {
-                        Button(onClick = onCheckIn, modifier = Modifier.weight(1f)) { Text("Check In") }
-                        OutlinedButton(onClick = onCancel) { Text("Cancel") }
-                    } else if (reservation.status == "checked_in") {
-                        Button(onClick = onCheckOut, modifier = Modifier.weight(1f)) { Text("Check Out & Clean") }
+                    when (reservation.status) {
+                        "pending" -> {
+                            Button(
+                                onClick = onConfirmBooking,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("res_confirm_${reservation.reference}")
+                            ) { Text("Confirm") }
+                            OutlinedButton(
+                                onClick = onRequestCancel,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("res_cancel_${reservation.reference}")
+                            ) { Text("Cancel") }
+                        }
+                        "confirmed" -> {
+                            Button(
+                                onClick = onCheckIn,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("res_checkin_${reservation.reference}")
+                            ) { Text("Check In") }
+                            OutlinedButton(
+                                onClick = onRequestCancel,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("res_cancel_${reservation.reference}")
+                            ) { Text("Cancel") }
+                        }
+                        "checked_in" -> {
+                            Button(
+                                onClick = onCheckOut,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("res_checkout_${reservation.reference}")
+                            ) { Text("Check Out & Clean") }
+                            OutlinedButton(
+                                onClick = onOpenDetail,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Manage") }
+                        }
                     }
                 }
             }

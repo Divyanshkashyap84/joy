@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.aistudio.aihotelos.util.dayOffsetIso
 import com.aistudio.aihotelos.util.todayIso
 
@@ -14,6 +16,7 @@ import com.aistudio.aihotelos.util.todayIso
         ReservationEntity::class,
         InvoiceEntity::class,
         HousekeepingTaskEntity::class,
+        HousekeepingChecklistItemEntity::class,
         MaintenanceTicketEntity::class,
         MenuItemEntity::class,
         DiningOrderEntity::class,
@@ -25,7 +28,7 @@ import com.aistudio.aihotelos.util.todayIso
         NearbyAttractionEntity::class,
         AuditLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -46,13 +49,38 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN scheduledDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN shift TEXT NOT NULL DEFAULT 'Morning'")
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN scheduledTime TEXT NOT NULL DEFAULT '09:30'")
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN estimatedMinutes INTEGER NOT NULL DEFAULT 30")
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN inspectorName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE housekeeping_tasks ADD COLUMN inspectionNotes TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS housekeeping_checklist_items (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        taskId TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        isCompleted INTEGER NOT NULL,
+                        passedInspection INTEGER,
+                        sortOrder INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "ai_hotel_os.db"
-                ).fallbackToDestructiveMigration(true)
+                ).addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -149,15 +177,49 @@ object HotelSeedData {
             )
         )
 
-        db.housekeepingDao().upsertAll(
-            listOf(
-                HousekeepingTaskEntity("hk1", "103", "Turnover", "Urgent", "Pending", "Kavita R.", "Guest departed 09:45; next arrival at 14:30", 1, 5, now - 3_600_000L),
-                HousekeepingTaskEntity("hk2", "303", "Turnover", "High", "In Progress", "Deepak M.", "Replace emerald throws & restock minibar", 3, 5, now - 2_400_000L),
-                HousekeepingTaskEntity("hk3", "201", "Stayover", "Normal", "Pending", "Sunita P.", "VIP turndown & fresh jasmine", 0, 4, now - 1_800_000L),
-                HousekeepingTaskEntity("hk4", "102", "Inspection", "High", "Inspected", "Neha K.", "Ready for Priya Deshmukh arrival", 5, 5, now - 5_400_000L),
-                HousekeepingTaskEntity("hk5", "401", "Deep Clean", "Low", "Completed", "Ramesh T.", "Veranda glass polish completed", 5, 5, now - 9_000_000L)
+        val seedTasks = listOf(
+            HousekeepingTaskEntity(
+                id = "hk1", roomNumber = "103", taskType = "Turnover", priority = "Urgent", status = "Pending",
+                assignee = "Kavita R.", notes = "Guest departed 09:45; next arrival at 14:30",
+                checklistCompleted = 1, checklistTotal = 6, updatedAt = now - 3_600_000L,
+                scheduledDate = today, shift = "Morning", scheduledTime = "10:00", estimatedMinutes = 40
+            ),
+            HousekeepingTaskEntity(
+                id = "hk2", roomNumber = "303", taskType = "Turnover", priority = "High", status = "In Progress",
+                assignee = "Deepak M.", notes = "Replace emerald throws & restock minibar",
+                checklistCompleted = 3, checklistTotal = 6, updatedAt = now - 2_400_000L,
+                scheduledDate = today, shift = "Morning", scheduledTime = "11:00", estimatedMinutes = 40
+            ),
+            HousekeepingTaskEntity(
+                id = "hk3", roomNumber = "201", taskType = "VIP Turndown", priority = "Normal", status = "Pending",
+                assignee = "Sunita P.", notes = "VIP turndown & fresh jasmine",
+                checklistCompleted = 0, checklistTotal = 5, updatedAt = now - 1_800_000L,
+                scheduledDate = today, shift = "Evening", scheduledTime = "18:30", estimatedMinutes = 25
+            ),
+            HousekeepingTaskEntity(
+                id = "hk4", roomNumber = "102", taskType = "Inspection", priority = "High", status = "Inspected",
+                assignee = "Neha K.", notes = "Ready for Priya Deshmukh arrival",
+                checklistCompleted = 5, checklistTotal = 5, updatedAt = now - 5_400_000L,
+                scheduledDate = today, shift = "Afternoon", scheduledTime = "13:00", estimatedMinutes = 20,
+                inspectorName = "Neha K.", inspectionNotes = "Approved — spotless & AC at 22°C"
+            ),
+            HousekeepingTaskEntity(
+                id = "hk5", roomNumber = "401", taskType = "Deep Clean", priority = "Low", status = "Completed",
+                assignee = "Ramesh T.", notes = "Veranda glass polish completed",
+                checklistCompleted = 7, checklistTotal = 7, updatedAt = now - 9_000_000L,
+                scheduledDate = dayOffsetIso(1), shift = "Afternoon", scheduledTime = "14:00", estimatedMinutes = 60
             )
         )
+        db.housekeepingDao().upsertAll(seedTasks)
+        val seedChecklists = seedTasks.flatMap { task ->
+            HousekeepingTracker.buildChecklistEntities(
+                taskId = task.id,
+                taskType = task.taskType,
+                completedCount = task.checklistCompleted,
+                markPassed = task.status == "Inspected"
+            )
+        }
+        db.housekeepingDao().upsertChecklistItems(seedChecklists)
 
         db.maintenanceDao().upsertAll(
             listOf(

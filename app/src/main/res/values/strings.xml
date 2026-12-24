@@ -24,6 +24,16 @@
     <string name="ai_manager_hint">Ask about occupancy, pricing, or guest operations…</string>
     <string name="ai_concierge_hint">Ask about Wi-Fi, dining, check-out, or nearby gems…</string>
     <string name="ai_clear_chat">Clear conversation</string>
+    <string name="concierge_badge_cloud">Firebase AI · Gemini</string>
+    <string name="concierge_badge_hybrid">Gemini + Local Hybrid</string>
+    <string name="concierge_badge_local">Offline Concierge</string>
+    <string name="concierge_open_guide">Guide &amp; Menu</string>
+    <string name="concierge_browse_menu">Order Menu</string>
+    <string name="concierge_view_attractions">Explore Gems</string>
+    <string name="concierge_view_amenities">Wi-Fi &amp; Hours</string>
+    <string name="concierge_request_care">Request Care</string>
+    <string name="concierge_guide_kicker">LIVE ROOM DATA · CONCIERGE</string>
+    <string name="concierge_guide_title">Amenities, Gems &amp; Dining</string>
 
     <!-- Desk / Bookings -->
     <string name="action_new_booking">Booking Desk</string>
@@ -31,11 +41,19 @@
     <string name="action_check_in">Check In</string>
     <string name="action_check_out">Check Out</string>
     <string name="action_cancel">Cancel</string>
+    <string name="res_tracker_arrivals">Arrivals</string>
+    <string name="res_tracker_due_out">Due Out</string>
+    <string name="res_tracker_in_house">In-House</string>
+    <string name="res_tracker_overdue">Overdue</string>
 
     <!-- Rooms / Ops -->
     <string name="action_room_qr">Room QR</string>
     <string name="action_add_task">New Task</string>
     <string name="action_report_issue">Report Issue</string>
+    <string name="hk_status_dirty">Dirty</string>
+    <string name="hk_status_in_progress">Cleaning</string>
+    <string name="hk_status_clean">Clean</string>
+    <string name="hk_status_inspected">Inspected</string>
 
     <!-- Common -->
     <string name="action_save">Save</string>
@@ -44,4 +62,27 @@
     <string name="action_share">Share</string>
     <string name="action_approve">Approve</string>
     <string name="action_dismiss">Dismiss</string>
+
+    <!-- AI Daily Executive Briefing (Firebase AI Logic) -->
+    <string name="briefing_kicker">FIREBASE AI · GEMINI BRIEFING</string>
+    <string name="briefing_title">Daily Operations Summary</string>
+    <string name="briefing_status_clear">All Clear</string>
+    <string name="briefing_status_attention">Attention</string>
+    <string name="briefing_status_urgent">Urgent Alerts</string>
+    <string name="briefing_loading">Summarizing occupancy, revenue &amp; housekeeping alerts…</string>
+    <string name="briefing_empty_message">Generate an automated natural-language summary of today\'s occupancy, revenue, and housekeeping alerts using Firebase AI Gemini.</string>
+    <string name="briefing_generate_action">Generate Summary</string>
+    <string name="briefing_section_occupancy">Occupancy &amp; Movements</string>
+    <string name="briefing_section_revenue">Revenue &amp; Folios</string>
+    <string name="briefing_section_housekeeping">Housekeeping &amp; Alerts</string>
+    <string name="briefing_priority_label">PRIORITY ACTION</string>
+    <string name="briefing_refresh_desc">Refresh daily AI summary</string>
+    <string name="briefing_share_desc">Share daily AI summary</string>
+
+    <!-- Owner Analytics Canvas Charts -->
+    <string name="owner_analytics_kicker">OWNER ANALYTICS · COMPOSE CANVAS</string>
+    <string name="owner_analytics_title">Revenue &amp; Occupancy Trends</string>
+    <string name="owner_analytics_revenue_chart">Historical Revenue (₹)</string>
+    <string name="owner_analytics_occupancy_chart">Occupancy Rate (%)</string>
+    <string name="owner_analytics_footer_note">Plotted strictly from live Room ledger (%1$d of %2$d day(s) have recorded invoices). Earlier days show zero until billed.</string>
 </resources>

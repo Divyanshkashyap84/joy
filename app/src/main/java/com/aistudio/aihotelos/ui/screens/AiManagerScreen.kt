@@ -77,8 +77,15 @@ import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.R
 import com.aistudio.aihotelos.data.AiEngineMode
 import com.aistudio.aihotelos.data.ChatMessageEntity
+import com.aistudio.aihotelos.data.ConciergeAssistantHelper
+import com.aistudio.aihotelos.data.ConciergeGuideTab
+import com.aistudio.aihotelos.data.ConciergeTopic
 import com.aistudio.aihotelos.data.GemmaLoadState
+import com.aistudio.aihotelos.data.GuestEntity
+import com.aistudio.aihotelos.data.MenuItemEntity
+import com.aistudio.aihotelos.data.NearbyAttractionEntity
 import com.aistudio.aihotelos.data.PendingLocalOpsProposal
+import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.ui.AiTaskState
 import com.aistudio.aihotelos.ui.components.PillTone
@@ -107,17 +114,28 @@ fun AiManagerScreen(
     onRetryLastMessage: () -> Unit,
     onClearChat: () -> Unit,
     onDismissError: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    propertyConfig: PropertyConfigEntity? = null,
+    nearbyAttractions: List<NearbyAttractionEntity> = emptyList(),
+    menuItems: List<MenuItemEntity> = emptyList(),
+    guests: List<GuestEntity> = emptyList(),
+    onPlaceRoomServiceOrder: ((roomNumber: String, guestName: String, summary: String, totalAmount: Double) -> Unit)? = null,
+    onRequestHousekeeping: ((roomNumber: String, taskType: String, notes: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var copiedMsgId by remember { mutableStateOf<String?>(null) }
     var showGemmaSetup by remember { mutableStateOf(false) }
+    var selectedConciergeTopic by remember { mutableStateOf(ConciergeTopic.ALL) }
+    var activeGuideTab by remember { mutableStateOf<ConciergeGuideTab?>(null) }
     val listState = rememberLazyListState()
     val busy = chatState is AiTaskState.Loading || chatState is AiTaskState.Streaming
 
     val occupiedRooms = remember(rooms) { rooms.filter { it.status == "occupied" }.ifEmpty { rooms.take(6) } }
     val occupiedCount = rooms.count { it.status == "occupied" }
+    val (activeConciergeRoom, activeConciergeGuest) = remember(conciergeRoomNumber, rooms, guests) {
+        ConciergeAssistantHelper.resolveActiveGuest(conciergeRoomNumber, rooms, guests)
+    }
 
     val managerPrompts = remember {
         listOf(
@@ -129,13 +147,12 @@ fun AiManagerScreen(
             "Predict tomorrow's occupancy & RevPAR"
         )
     }
-    val conciergePrompts = remember {
-        listOf(
-            "What is the guest Wi-Fi password?",
-            "Recommend a dinner matching my diet",
-            "Best heritage attractions nearby?",
-            "What are check-in and check-out times?",
-            "Suggest an evening itinerary in Ahmedabad"
+    val conciergePrompts = remember(selectedConciergeTopic, activeConciergeRoom, activeConciergeGuest, propertyConfig) {
+        ConciergeAssistantHelper.promptsForTopic(
+            topic = selectedConciergeTopic,
+            room = activeConciergeRoom,
+            guest = activeConciergeGuest,
+            property = propertyConfig
         )
     }
     val suggestions = if (chatMode == "manager") managerPrompts else conciergePrompts
@@ -221,7 +238,9 @@ fun AiManagerScreen(
                                 selected = aiEngineMode == mode,
                                 onClick = { onSelectEngineMode(mode) },
                                 label = { Text(mode.shortLabel) },
-                                modifier = Modifier.testTag("ai_engine_chip_${mode.name.lowercase()}")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("ai_engine_chip_${mode.name.lowercase()}")
                             )
                         }
                         val gemmaPillLabel = when (gemmaState) {
@@ -242,33 +261,56 @@ fun AiManagerScreen(
                                 )
                             },
                             label = { Text(gemmaPillLabel) },
-                            modifier = Modifier.testTag("ai_gemma_setup_chip")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_gemma_setup_chip")
                         )
                     }
                 }
 
-                // Room context picker for personalized Concierge answers
-                if (chatMode == "concierge" && occupiedRooms.isNotEmpty()) {
+                // Live Gemini Concierge engine badge, room context picker & topic browser
+                if (chatMode == "concierge") {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                    ) {
-                        Text("Guest Room:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FilterChip(
-                            selected = conciergeRoomNumber == null,
-                            onClick = { onSelectConciergeRoom(null) },
-                            label = { Text("General") }
-                        )
-                        occupiedRooms.forEach { rm ->
+                    ConciergeEngineStrip(
+                        aiEngineMode = aiEngineMode,
+                        activeRoom = activeConciergeRoom,
+                        activeGuest = activeConciergeGuest,
+                        onOpenGuide = { tab -> activeGuideTab = tab }
+                    )
+                    if (occupiedRooms.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            Text("Guest Room:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             FilterChip(
-                                selected = conciergeRoomNumber == rm.number,
-                                onClick = { onSelectConciergeRoom(rm.number) },
-                                label = { Text("Rm ${rm.number}${rm.activeGuestName?.let { " · ${it.substringBefore(' ')}" } ?: ""}") }
+                                selected = conciergeRoomNumber == null,
+                                onClick = { onSelectConciergeRoom(null) },
+                                label = { Text("General") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("concierge_room_general")
                             )
+                            occupiedRooms.forEach { rm ->
+                                FilterChip(
+                                    selected = conciergeRoomNumber == rm.number,
+                                    onClick = { onSelectConciergeRoom(rm.number) },
+                                    label = { Text("Rm ${rm.number}${rm.activeGuestName?.let { " · ${it.substringBefore(' ')}" } ?: ""}") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("concierge_room_${rm.number}")
+                                )
+                            }
                         }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ConciergeTopicStrip(
+                        selectedTopic = selectedConciergeTopic,
+                        onSelectTopic = { selectedConciergeTopic = it },
+                        onOpenGuide = { tab -> activeGuideTab = tab }
+                    )
                 }
             }
         }
@@ -339,28 +381,40 @@ fun AiManagerScreen(
 
             items(messages, key = { it.id }) { msg ->
                 val isUser = msg.role == "user"
-                ChatBubble(
-                    isUser = isUser,
-                    text = msg.text,
-                    timeLabel = formatTimeShort(msg.createdAt),
-                    copied = copiedMsgId == msg.id,
-                    onCopy = if (!isUser) {
-                        {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("AI Hotel OS Reply", msg.text))
-                            copiedMsgId = msg.id
-                        }
-                    } else null,
-                    onShare = if (!isUser) {
-                        {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, msg.text)
+                val detectedTopic = remember(msg.text, chatMode, isUser) {
+                    if (chatMode == "concierge" && !isUser) ConciergeAssistantHelper.detectReplyTopic(msg.text) else null
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ChatBubble(
+                        isUser = isUser,
+                        text = msg.text,
+                        timeLabel = formatTimeShort(msg.createdAt),
+                        copied = copiedMsgId == msg.id,
+                        onCopy = if (!isUser) {
+                            {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("AI Hotel OS Reply", msg.text))
+                                copiedMsgId = msg.id
                             }
-                            context.startActivity(Intent.createChooser(intent, "Share AI Response"))
-                        }
-                    } else null
-                )
+                        } else null,
+                        onShare = if (!isUser) {
+                            {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, msg.text)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share AI Response"))
+                            }
+                        } else null
+                    )
+                    if (detectedTopic != null && !busy) {
+                        ConciergeContextualActions(
+                            topic = detectedTopic,
+                            onOpenGuide = { tab -> activeGuideTab = tab },
+                            onQuickAsk = onSendMessage
+                        )
+                    }
+                }
             }
 
             if (chatState is AiTaskState.Streaming) {
@@ -392,8 +446,16 @@ fun AiManagerScreen(
                                 Text(chatState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = onDismissError) { Text("Dismiss") }
-                                TextButton(onClick = onRetryLastMessage) {
+                                TextButton(
+                                    onClick = onDismissError,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Dismiss") }
+                                TextButton(
+                                    onClick = onRetryLastMessage,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("ai_retry_button")
+                                ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Retry")
@@ -490,7 +552,8 @@ fun AiManagerScreen(
                     FilterChip(
                         selected = false,
                         onClick = { onSendMessage(prompt) },
-                        label = { Text(prompt, style = MaterialTheme.typography.bodySmall) }
+                        label = { Text(prompt, style = MaterialTheme.typography.bodySmall) },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -558,6 +621,22 @@ fun AiManagerScreen(
             onRemoveModel = onRemoveGemmaModel,
             onTryCommand = onSendMessage,
             onDismiss = { showGemmaSetup = false }
+        )
+    }
+
+    activeGuideTab?.let { tab ->
+        ConciergeGuideSheet(
+            initialTab = tab,
+            propertyConfig = propertyConfig,
+            nearbyAttractions = nearbyAttractions,
+            menuItems = menuItems,
+            rooms = rooms,
+            activeRoom = activeConciergeRoom,
+            activeGuest = activeConciergeGuest,
+            onAskConcierge = onSendMessage,
+            onPlaceRoomServiceOrder = onPlaceRoomServiceOrder,
+            onRequestHousekeeping = onRequestHousekeeping,
+            onDismiss = { activeGuideTab = null }
         )
     }
 }

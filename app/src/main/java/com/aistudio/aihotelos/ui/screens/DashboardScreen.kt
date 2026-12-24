@@ -78,6 +78,7 @@ import com.aistudio.aihotelos.R
 import com.aistudio.aihotelos.data.AiInsightEntity
 import com.aistudio.aihotelos.data.AuditLogEntity
 import com.aistudio.aihotelos.data.CityEventEntity
+import com.aistudio.aihotelos.data.DailyExecutiveBriefing
 import com.aistudio.aihotelos.data.DiningOrderEntity
 import com.aistudio.aihotelos.data.HousekeepingTaskEntity
 import com.aistudio.aihotelos.data.InvoiceEntity
@@ -87,11 +88,11 @@ import com.aistudio.aihotelos.data.ReservationEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.data.StaffRole
 import com.aistudio.aihotelos.ui.AiTaskState
+import com.aistudio.aihotelos.ui.DailyBriefingState
 import com.aistudio.aihotelos.ui.components.BrandWordmark
 import com.aistudio.aihotelos.ui.components.EditorialSectionHeader
 import com.aistudio.aihotelos.ui.components.MetricTile
 import com.aistudio.aihotelos.ui.components.PillTone
-import com.aistudio.aihotelos.ui.components.RevenueTrendChart
 import com.aistudio.aihotelos.ui.components.RoomInventoryBar
 import com.aistudio.aihotelos.ui.components.StatusPill
 import com.aistudio.aihotelos.ui.components.roomStatusTone
@@ -138,6 +139,10 @@ fun DashboardScreen(
     aiInsights: List<AiInsightEntity>,
     auditLogs: List<AuditLogEntity>,
     insightsState: AiTaskState,
+    dailyBriefingState: DailyBriefingState = DailyBriefingState.Idle,
+    cachedDailyBriefing: DailyExecutiveBriefing? = null,
+    onRefreshDailyBriefing: () -> Unit = {},
+    onDismissDailyBriefingError: () -> Unit = {},
     channelAlertCount: Int = 0,
     fullPulseMode: Boolean = false,
     onToggleFullPulse: (Boolean) -> Unit = {},
@@ -181,22 +186,21 @@ fun DashboardScreen(
         )
     }
 
-    val (paidRevenue, openFolio, dailyTotals) = remember(invoices) {
+    val (paidRevenue, openFolio) = remember(invoices) {
         var paid = 0.0
         var open = 0.0
-        val byDate = sortedMapOf<String, Double>()
         for (inv in invoices) {
             if (inv.status == "paid") paid += inv.totalAmount
             if (inv.status == "open") open += inv.totalAmount
-            if (inv.status == "paid" || inv.status == "open") {
-                byDate[inv.createdDate] = (byDate[inv.createdDate] ?: 0.0) + inv.totalAmount
-            }
         }
-        val list = byDate.entries.toList().takeLast(14).map { it.key to it.value.toFloat() }
-        Triple(paid, open, list)
+        paid to open
     }
 
-    val chartPoints = remember(dailyTotals) { dailyTotals.map { it.second } }
+    val showOwnerAnalyticsProminently = remember(activeRole) {
+        activeRole == StaffRole.HOTEL_OWNER ||
+            activeRole == StaffRole.SUPER_ADMIN ||
+            activeRole == StaffRole.GENERAL_MANAGER
+    }
 
     val (diningSales, activeKot) = remember(diningOrders) {
         diningOrders.sumOf { it.totalAmount } to diningOrders.count { it.status != "Served" }
@@ -583,6 +587,32 @@ fun DashboardScreen(
                 }
             }
 
+            // 5b. Automated Daily Operations Summary (Firebase AI Logic Gemini)
+            item(key = "daily_briefing_card", contentType = "briefing") {
+                DailyBriefingCard(
+                    propertyName = property?.propertyName ?: "Horizon Grand Heritage Hotel",
+                    state = dailyBriefingState,
+                    cachedBriefing = cachedDailyBriefing,
+                    onRefresh = onRefreshDailyBriefing,
+                    onDismissError = onDismissDailyBriefingError,
+                    onNavigateRooms = onNavigateRooms,
+                    onNavigateRevenue = onNavigateBookings,
+                    onNavigateHousekeeping = onNavigateHousekeeping
+                )
+            }
+
+            // 5c. Owner Analytics Canvas Graphs (always visible to Owner / Admin / GM)
+            if (showOwnerAnalyticsProminently) {
+                item(key = "owner_analytics_card", contentType = "analytics") {
+                    OwnerAnalyticsCard(
+                        rooms = rooms,
+                        reservations = reservations,
+                        invoices = invoices,
+                        todayIso = today
+                    )
+                }
+            }
+
             // 6. Today's Movements (kept in BOTH modes for fast front-desk flow)
             item(key = "movements_header", contentType = "header") {
                 EditorialSectionHeader(
@@ -715,45 +745,14 @@ fun DashboardScreen(
                     }
                 }
 
-                item(key = "revenue_chart", contentType = "chart") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text("REVENUE PULSE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                                    Text(formatInr(paidRevenue + openFolio), style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
-                                }
-                                StatusPill(
-                                    text = if (dailyTotals.size >= 2) "Live · ${dailyTotals.size}d ledger" else "Live · ${invoices.size} invoice(s)",
-                                    tone = PillTone.NEUTRAL,
-                                    icon = Icons.AutoMirrored.Rounded.TrendingUp
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            if (chartPoints.size >= 2) {
-                                RevenueTrendChart(values = chartPoints)
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(shortDate(dailyTotals.first().first), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text("Latest (${shortDate(dailyTotals.last().first)}) · Paid + Open", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            } else {
-                                Text(
-                                    text = "Trend chart plots real invoice days once at least 2 distinct billing dates exist in the ledger (currently ${dailyTotals.size}).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 18.dp)
-                                )
-                            }
-                        }
+                if (!showOwnerAnalyticsProminently) {
+                    item(key = "owner_analytics_card_pulse", contentType = "analytics") {
+                        OwnerAnalyticsCard(
+                            rooms = rooms,
+                            reservations = reservations,
+                            invoices = invoices,
+                            todayIso = today
+                        )
                     }
                 }
 

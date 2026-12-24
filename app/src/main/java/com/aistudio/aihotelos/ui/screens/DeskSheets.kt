@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.data.GuestEntity
 import com.aistudio.aihotelos.data.InvoiceEntity
 import com.aistudio.aihotelos.data.ReservationEntity
+import com.aistudio.aihotelos.data.ReservationTracker
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.ui.components.GuestFlagsRow
 import com.aistudio.aihotelos.ui.components.GuestLoyaltyBadge
@@ -76,12 +78,12 @@ import java.util.UUID
 internal fun BookingDeskSheetContent(
     guests: List<GuestEntity>,
     rooms: List<RoomEntity>,
+    existingReservations: List<ReservationEntity> = emptyList(),
     preselectedGuest: GuestEntity? = null,
     onCancel: () -> Unit,
-    onConfirm: (GuestEntity, RoomEntity, String, String, Int, Int, String, String) -> Unit
+    onConfirm: (GuestEntity, RoomEntity, String, String, Int, Int, String, String, Boolean) -> Unit
 ) {
     var selectedGuest by remember(preselectedGuest) { mutableStateOf(preselectedGuest ?: guests.firstOrNull()) }
-    var selectedRoom by remember { mutableStateOf(rooms.firstOrNull()) }
     var guestExpanded by remember { mutableStateOf(false) }
     var roomExpanded by remember { mutableStateOf(false) }
     var checkInOffset by remember { mutableIntStateOf(0) }
@@ -90,12 +92,25 @@ internal fun BookingDeskSheetContent(
     var children by remember { mutableIntStateOf(0) }
     var source by remember { mutableStateOf("front_desk") }
     var notes by remember { mutableStateOf("") }
+    var checkInNow by remember { mutableStateOf(true) }
+
+    val checkIn = dayOffsetIso(checkInOffset.toLong())
+    val checkOut = addDaysIso(checkIn, nights.toLong())
+
+    val roomConflicts = remember(rooms, existingReservations, checkIn, checkOut) {
+        rooms.associate { rm ->
+            rm.id to ReservationTracker.findOverlapping(existingReservations, rm.id, checkIn, checkOut)
+        }
+    }
+    var selectedRoom by remember {
+        mutableStateOf(rooms.firstOrNull { roomConflicts[it.id] == null && it.status == "available" } ?: rooms.firstOrNull())
+    }
+    val selectedConflict = selectedRoom?.let { roomConflicts[it.id] }
+    val canImmediateCheckIn = checkInOffset == 0 && selectedRoom?.status == "available"
 
     val maxCap = (selectedRoom?.capacity ?: 2).coerceAtLeast(1)
     if (adults > maxCap) adults = maxCap
 
-    val checkIn = dayOffsetIso(checkInOffset.toLong())
-    val checkOut = addDaysIso(checkIn, nights.toLong())
     val gst = selectedRoom?.let { calculateHospitalityGst(it.nightlyRate, nights) }
 
     Column(
@@ -164,14 +179,23 @@ internal fun BookingDeskSheetContent(
                 value = selectedRoom?.let { "Rm ${it.number} · ${it.roomType} (Max ${it.capacity}) · ${formatInr(it.nightlyRate)}/N" } ?: "Select room",
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Available Room") },
+                label = { Text("Room (Live Date Availability)") },
+                isError = selectedConflict != null,
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roomExpanded) },
                 modifier = Modifier.menuAnchor(androidx.compose.material3.MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth()
             )
             ExposedDropdownMenu(expanded = roomExpanded, onDismissRequest = { roomExpanded = false }) {
                 rooms.forEach { r ->
+                    val conflict = roomConflicts[r.id]
+                    val stateTag = when {
+                        conflict != null -> " · Booked (${conflict.reference})"
+                        r.status == "occupied" -> " · Occupied today"
+                        r.status == "cleaning" -> " · Cleaning"
+                        else -> " · Ready"
+                    }
                     DropdownMenuItem(
-                        text = { Text("Rm ${r.number} · ${r.roomType} · Cap ${r.capacity} · ${formatInr(r.nightlyRate)}/N") },
+                        text = { Text("Rm ${r.number} · ${r.roomType} · ${formatInr(r.nightlyRate)}/N$stateTag") },
+                        enabled = conflict == null,
                         onClick = {
                             selectedRoom = r
                             if (adults > r.capacity) adults = r.capacity
@@ -182,21 +206,73 @@ internal fun BookingDeskSheetContent(
             }
         }
 
+        if (selectedConflict != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Date conflict: Room ${selectedRoom?.number} is booked by ${selectedConflict.guestName} (${selectedConflict.reference}: ${shortDate(selectedConflict.checkIn)} → ${shortDate(selectedConflict.checkOut)}). Pick another room or shift dates.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
+
         Text("Check-in Date", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             listOf(0 to "Today", 1 to "Tomorrow", 2 to "+2d", 4 to "+4d", 7 to "+7d").forEach { (off, label) ->
-                FilterChip(selected = checkInOffset == off, onClick = { checkInOffset = off }, label = { Text(label) })
+                FilterChip(
+                    selected = checkInOffset == off,
+                    onClick = { checkInOffset = off },
+                    label = { Text(label) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
 
         Text("Length of Stay", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
             listOf(1, 2, 3, 4, 5, 7).forEach { n ->
-                FilterChip(selected = nights == n, onClick = { nights = n }, label = { Text("${n}N") })
+                FilterChip(
+                    selected = nights == n,
+                    onClick = { nights = n },
+                    label = { Text("${n}N") },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
+        if (canImmediateCheckIn) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                    selected = checkInNow,
+                    onClick = { checkInNow = true },
+                    label = { Text("Check-In Now") },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("booking_mode_checkin_now")
+                )
+                FilterChip(
+                    selected = !checkInNow,
+                    onClick = { checkInNow = false },
+                    label = { Text("Hold as Confirmed") },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("booking_mode_hold_confirmed")
+                )
+            }
+        }
+        val arrivalModeText = when {
+            canImmediateCheckIn && checkInNow -> "Immediate check-in (marks room occupied)"
+            checkInOffset == 0 && selectedRoom?.status != "available" -> "Held as Confirmed (room is ${selectedRoom?.status ?: "busy"})"
+            else -> "Confirmed arrival"
+        }
         Text(
-            "Dates: ${shortDate(checkIn)} → ${shortDate(checkOut)} · ${if (checkInOffset == 0) "Auto check-in now" else "Confirmed arrival"}",
+            "Dates: ${shortDate(checkIn)} → ${shortDate(checkOut)} · $arrivalModeText",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -264,17 +340,19 @@ internal fun BookingDeskSheetContent(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Cancel") }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Cancel") }
             Button(
                 onClick = {
                     val g = selectedGuest
                     val r = selectedRoom
-                    if (g != null && r != null) onConfirm(g, r, checkIn, checkOut, adults, children, source, notes.trim())
+                    if (g != null && r != null) {
+                        onConfirm(g, r, checkIn, checkOut, adults, children, source, notes.trim(), canImmediateCheckIn && checkInNow)
+                    }
                 },
-                enabled = selectedGuest != null && selectedRoom != null,
-                modifier = Modifier.weight(1f).testTag("confirm_booking_button")
+                enabled = selectedGuest != null && selectedRoom != null && selectedConflict == null,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("confirm_booking_button")
             ) {
-                Text("Confirm")
+                Text(if (canImmediateCheckIn && checkInNow) "Book & Check In" else "Confirm Booking")
             }
         }
     }
@@ -312,15 +390,22 @@ private fun StepperBox(
 @Composable
 internal fun ReservationDetailSheet(
     reservation: ReservationEntity,
+    todayIso: String,
     availableRooms: List<RoomEntity>,
+    existingReservations: List<ReservationEntity> = emptyList(),
     linkedInvoice: InvoiceEntity?,
     onReassignRoom: (RoomEntity) -> Unit,
+    onExtendStay: (Int) -> Unit = {},
     onStatusChange: (String) -> Unit,
+    onRequestStatusConfirm: (String) -> Unit,
     onShare: () -> Unit,
     onClose: () -> Unit
 ) {
     var showRoomPicker by remember { mutableStateOf(false) }
+    var showExtendPicker by remember { mutableStateOf(false) }
     val nights = nightsBetween(reservation.checkIn, reservation.checkOut)
+    val urgency = ReservationTracker.urgencyBadgeLabel(reservation, todayIso)
+    val isActive = reservation.status in ReservationTracker.activeStatuses
 
     Column(
         modifier = Modifier
@@ -335,10 +420,21 @@ internal fun ReservationDetailSheet(
                 Text(reservation.guestName, style = MaterialTheme.typography.headlineMedium)
             }
             StatusPill(
-                reservation.status.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                ReservationTracker.statusDisplayLabel(reservation.status),
                 roomStatusTone(reservation.status)
             )
         }
+
+        if (urgency != null) {
+            val tone = when {
+                ReservationTracker.isOverdue(reservation, todayIso) -> PillTone.CORAL
+                ReservationTracker.isDueOutToday(reservation, todayIso) -> PillTone.AMBER
+                else -> PillTone.EMERALD
+            }
+            StatusPill(urgency, tone)
+        }
+
+        ReservationProgressStepper(status = reservation.status, compact = false)
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -382,50 +478,147 @@ internal fun ReservationDetailSheet(
             }
         }
 
-        if ((reservation.status == "confirmed" || reservation.status == "checked_in") && availableRooms.isNotEmpty()) {
-            OutlinedButton(onClick = { showRoomPicker = !showRoomPicker }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (showRoomPicker) "Hide Room Move Options" else "Move / Reassign Room")
+        if (isActive) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { showExtendPicker = !showExtendPicker; if (showExtendPicker) showRoomPicker = false },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("res_detail_extend_toggle")
+                ) {
+                    Text(if (showExtendPicker) "Hide Extend" else "Extend Stay")
+                }
+                if (availableRooms.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { showRoomPicker = !showRoomPicker; if (showRoomPicker) showExtendPicker = false },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("res_detail_move_toggle")
+                    ) {
+                        Text(if (showRoomPicker) "Hide Move" else "Move Room")
+                    }
+                }
             }
+
+            if (showExtendPicker) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Add extra nights (updates folio & GST in Room)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        listOf(1, 2, 3).forEach { extra ->
+                            val newCheckOut = addDaysIso(reservation.checkOut, extra.toLong())
+                            val conflict = reservation.roomId?.let { rid ->
+                                ReservationTracker.findOverlapping(
+                                    existingReservations,
+                                    rid,
+                                    reservation.checkIn,
+                                    newCheckOut,
+                                    excludeReservationId = reservation.id
+                                )
+                            }
+                            FilterChip(
+                                selected = false,
+                                enabled = conflict == null,
+                                onClick = {
+                                    onExtendStay(extra)
+                                    showExtendPicker = false
+                                },
+                                label = {
+                                    Text(if (conflict != null) "+${extra}N (Booked)" else "+${extra}N → ${shortDate(newCheckOut)}")
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("res_extend_${extra}n")
+                            )
+                        }
+                    }
+                }
+            }
+
             if (showRoomPicker) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     availableRooms.forEach { rm ->
+                        val isCurrent = rm.id == reservation.roomId
+                        val conflict = if (isCurrent) null else ReservationTracker.findOverlapping(
+                            existingReservations,
+                            rm.id,
+                            reservation.checkIn,
+                            reservation.checkOut,
+                            excludeReservationId = reservation.id
+                        )
+                        val busyNow = !isCurrent && rm.status == "occupied"
                         FilterChip(
-                            selected = rm.id == reservation.roomId,
+                            selected = isCurrent,
+                            enabled = conflict == null && !busyNow,
                             onClick = {
-                                onReassignRoom(rm)
+                                if (!isCurrent) onReassignRoom(rm)
                                 showRoomPicker = false
                             },
-                            label = { Text("Rm ${rm.number} · ${formatInr(rm.nightlyRate)}") }
+                            label = {
+                                val tag = when {
+                                    isCurrent -> " (Current)"
+                                    conflict != null -> " (Conflict)"
+                                    busyNow -> " (Occupied)"
+                                    else -> ""
+                                }
+                                Text("Rm ${rm.number} · ${formatInr(rm.nightlyRate)}$tag")
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                 }
             }
         }
 
-        if (reservation.status == "confirmed" || reservation.status == "checked_in") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                if (reservation.status == "confirmed") {
-                    Button(onClick = { onStatusChange("checked_in") }, modifier = Modifier.weight(1f)) {
-                        Text("Check In")
-                    }
-                    OutlinedButton(onClick = { onStatusChange("cancelled") }) {
-                        Text("Cancel")
-                    }
-                } else {
-                    Button(onClick = { onStatusChange("checked_out") }, modifier = Modifier.weight(1f)) {
-                        Text("Check Out & Clean")
-                    }
+        when (reservation.status) {
+            "pending" -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onStatusChange("confirmed") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_confirm_button")
+                    ) { Text("Confirm Booking") }
+                    OutlinedButton(
+                        onClick = { onRequestStatusConfirm("no_show") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_noshow_button")
+                    ) { Text("No-Show") }
+                }
+                TextButton(
+                    onClick = { onRequestStatusConfirm("cancelled") },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("detail_cancel_button")
+                ) { Text("Cancel Reservation") }
+            }
+            "confirmed" -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onStatusChange("checked_in") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_checkin_button")
+                    ) { Text("Check In") }
+                    OutlinedButton(
+                        onClick = { onRequestStatusConfirm("no_show") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_noshow_button")
+                    ) { Text("No-Show") }
+                }
+                TextButton(
+                    onClick = { onRequestStatusConfirm("cancelled") },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("detail_cancel_button")
+                ) { Text("Cancel Reservation") }
+            }
+            "checked_in" -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onStatusChange("checked_out") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_checkout_button")
+                    ) { Text("Check Out & Clean") }
+                    OutlinedButton(
+                        onClick = { onRequestStatusConfirm("cancelled") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("detail_cancel_button")
+                    ) { Text("Cancel") }
                 }
             }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
+            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Share Slip")
             }
-            Button(onClick = onClose, modifier = Modifier.weight(1f)) { Text("Done") }
+            Button(onClick = onClose, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Done") }
         }
     }
 }
