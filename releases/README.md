@@ -1,11 +1,12 @@
-# AI Hotel OS — v1.4.0 Final Consolidated APK
+# AI Hotel OS — v1.4.0 Final Consolidated APKs
 
-This single APK combines **every past release feature** into one unified build (`versionCode 5`, `v1.4.0`).
+Both APKs combine **every past release feature** into one unified build (`versionCode 5`, `v1.4.0`, `com.aistudio.aihotelos.hjqkzv`, Android 8.0+ / `minSdk 26`, `targetSdk 36`).
 
-- **Ready to install (included in repo):** `AI-Hotel-OS-v1.4.0-arm64.apk` (`68 MB` / `70,786,092 bytes`, `arm64-v8a`, 16 KB page-aligned, debug-signed, `v2`/`v3` verified)
+- **Universal Multi-ABI (all phones & emulators):** `AI-Hotel-OS-v1.4.0-universal.apk` (`158 MB` / `158,286,348 bytes` / `151 MiB`, `arm64-v8a` + `armeabi-v7a` + `x86` + `x86_64`, 16 KB page-aligned, debug-signed, `v2` verified)
+  - **SHA-256:** `93ac696abbfc1700aa12962a6ae1039c90c91ef2acc33a758a2fef4edd7fea1f`
+  - *Note:* Because this file exceeds GitHub's 100 MB normal commit limit, download it directly from this folder here or from **GitHub Releases** after running the workflow below.
+- **64-bit Phones (`arm64-v8a`):** `AI-Hotel-OS-v1.4.0-arm64.apk` (`68 MB` / `70,786,092 bytes`, `arm64-v8a`, 16 KB page-aligned, debug-signed, `v2`/`v3` verified)
   - **SHA-256:** `58df51d90133b473584c88611b59d16bb59fe27edc3d29aaa18aa9a879fddb31`
-  - **Package:** `com.aistudio.aihotelos.hjqkzv`
-  - **Android:** 8.0+ (`minSdk 26`, `targetSdk 36`)
   - **Works on:** Modern 64-bit Android phones and stays safely under GitHub's 100 MB commit limit.
 
 ## Included History (All Versions in One)
@@ -15,5 +16,5 @@ This single APK combines **every past release feature** into one unified build (
 - **Digital Dining & Folio Settlement (`v1.3.0`)**: Full **Digital Room Service Ordering** (category tabs, spice/portion/add-on customizers, live GST cart, and order tracking banner connected to Guest Concierge & KDS) plus **Real-Time Guest Folio & Digital Bill Settlement** (consolidated room/dining/other GST charges, shareable tax receipt, room switcher, and digital settlement via UPI, Card, Net Banking, or Cash — with strict per-room AI privacy isolation).
 - **Loyalty Rewards & IoT Smart Room (`v1.4.0 Final`)**: Full **Hotel Loyalty Rewards & Tier Tracking** (4 status tiers, animated tier progress, 8 redeemable rewards, persistent voucher ledger with copy/share/mark-used, and status-preserving points redemption — Room DB `v3`) plus **IoT Smart Room Controls** (thermostat dial gauge with HVAC modes & fan speeds, smart lighting moods/dimming/Kelvin warmth preview, animated motorized blackout curtains & day sheers, mutually exclusive DND/Make Up Room switches, and explicit Hardware Simulation Mode notice — Room DB `v4`).
 
-## Universal Multi-ABI APK (Optional)
-Run **Actions → Release Android APK** (`.github/workflows/release-apk.yml`) to build and publish the full multi-ABI (~158 MB / 151 MiB) APK including 32-bit ARM and x86/x86_64 emulator binaries.
+## GitHub Actions Release Workflow
+Run **Actions → Release Android APK** (`.github/workflows/release-apk.yml`) to build and publish the full multi-ABI (~158 MB / 151 MiB) APK to **GitHub Releases** as `AI-Hotel-OS-debug.apk`.

@@ -8,21 +8,21 @@ Native Kotlin & Jetpack Compose rewrite of **AI Hotel OS** (`DSCYBERS/hoteljoy-a
 
 **[⬇️ Direct Download: `AI-Hotel-OS-v1.4.0-arm64.apk`](./releases/AI-Hotel-OS-v1.4.0-arm64.apk)**
 
-| Field | Details |
-| --- | --- |
-| **Version** | `v1.4.0` Final Consolidated (`versionCode 5`) |
-| **File** | [`releases/AI-Hotel-OS-v1.4.0-arm64.apk`](./releases/AI-Hotel-OS-v1.4.0-arm64.apk) |
-| **Architecture** | `arm64-v8a` (standard 64-bit Android phones, 16 KB page-aligned) |
-| **Size** | `68 MB` (`70,786,092 bytes`, debug-signed `v2`/`v3`, under GitHub's 100 MB limit) |
-| **Android Requirement** | Android 8.0+ (`minSdk 26`, `targetSdk 36`) |
-| **SHA-256** | `58df51d90133b473584c88611b59d16bb59fe27edc3d29aaa18aa9a879fddb31` |
+| Field | Universal (`158 MB`) | 64-bit Phones (`68 MB`) |
+| --- | --- | --- |
+| **Version** | `v1.4.0` Final Consolidated (`versionCode 5`) | `v1.4.0` Final Consolidated (`versionCode 5`) |
+| **File** | [`releases/AI-Hotel-OS-v1.4.0-universal.apk`](./releases/AI-Hotel-OS-v1.4.0-universal.apk) | [`releases/AI-Hotel-OS-v1.4.0-arm64.apk`](./releases/AI-Hotel-OS-v1.4.0-arm64.apk) |
+| **Architecture** | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` (16 KB page-aligned) | `arm64-v8a` (standard 64-bit Android phones, 16 KB page-aligned) |
+| **Size** | `158 MB` (`158,286,348 bytes` / `151 MiB`, debug-signed `v2`) | `68 MB` (`70,786,092 bytes`, debug-signed `v2`/`v3`) |
+| **Android Requirement** | Android 8.0+ (`minSdk 26`, `targetSdk 36`) | Android 8.0+ (`minSdk 26`, `targetSdk 36`) |
+| **SHA-256** | `93ac696abbfc1700aa12962a6ae1039c90c91ef2acc33a758a2fef4edd7fea1f` | `58df51d90133b473584c88611b59d16bb59fe27edc3d29aaa18aa9a879fddb31` |
 
 ### Install on Android in 3 Steps
 1. Tap the **Download APK** button or link above (on GitHub, tap **View raw / Download** on the opened file page).
-2. Open `AI-Hotel-OS-v1.4.0-arm64.apk` from your notifications or **Files / Downloads** app.
+2. Open `AI-Hotel-OS-v1.4.0-arm64.apk` (or `AI-Hotel-OS-v1.4.0-universal.apk`) from your notifications or **Files / Downloads** app.
 3. If prompted, allow **Install unknown apps** for your browser/file manager, then tap **Install**.
 
-> **Need 32-bit ARM or x86 Emulator APKs?** The full multi-ABI universal APK (~158 MB / 151 MiB) is too large for normal Git commits, so run **Actions → Release Android APK** (`.github/workflows/release-apk.yml`) on GitHub to build and publish universal APKs to **GitHub Releases**. See [`releases/README.md`](./releases/README.md) for checksum and details.
+> **GitHub Note:** `AI-Hotel-OS-v1.4.0-universal.apk` (`158 MB`) is included locally in `releases/`, and exceeds GitHub's 100 MB normal commit limit—use **Actions → Release Android APK** (`.github/workflows/release-apk.yml`) to publish it to **GitHub Releases** as `AI-Hotel-OS-debug.apk`. See [`releases/README.md`](./releases/README.md) for checksums and details.
 
 ## Key Features
 
