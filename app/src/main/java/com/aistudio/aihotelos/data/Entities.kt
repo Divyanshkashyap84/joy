@@ -270,3 +270,38 @@ data class AuditLogEntity(
     val actorRole: String,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "loyalty_vouchers")
+data class LoyaltyVoucherEntity(
+    @PrimaryKey val id: String,
+    val guestId: String,
+    val guestName: String,
+    val rewardId: String,
+    val title: String,
+    val category: String,       // Dining | Upgrade | Wellness | Stay Credit
+    val voucherCode: String,
+    val pointsSpent: Int,
+    val monetaryValueInr: Double,
+    val status: String,         // active | used | expired
+    val redeemedAt: Long = System.currentTimeMillis(),
+    val expiresDate: String,
+    val usedAt: Long? = null,
+    val notes: String = ""
+)
+
+@Entity(tableName = "smart_room_controls")
+data class SmartRoomControlEntity(
+    @PrimaryKey val roomNumber: String,
+    val targetTempC: Double = 22.5,
+    val currentTempC: Double = 23.0,
+    val hvacMode: String = "cool",         // cool | auto | heat | fan | eco | off
+    val fanSpeed: String = "auto",         // auto | low | medium | high
+    val lightingMood: String = "welcome",  // welcome | relax | reading | bright | sleep | off
+    val lightBrightnessPct: Int = 70,
+    val lightWarmthKelvin: Int = 3000,
+    val blackoutCurtainPct: Int = 100,     // 0 = closed, 100 = fully open
+    val sheerCurtainPct: Int = 100,        // 0 = closed, 100 = fully open
+    val doNotDisturb: Boolean = false,
+    val makeUpRoom: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)

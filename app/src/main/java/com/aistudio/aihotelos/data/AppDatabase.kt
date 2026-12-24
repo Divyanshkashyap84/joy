@@ -26,9 +26,11 @@ import com.aistudio.aihotelos.util.todayIso
         ChatMessageEntity::class,
         PropertyConfigEntity::class,
         NearbyAttractionEntity::class,
-        AuditLogEntity::class
+        AuditLogEntity::class,
+        LoyaltyVoucherEntity::class,
+        SmartRoomControlEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -44,6 +46,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun propertyDao(): PropertyDao
     abstract fun auditDao(): AuditDao
+    abstract fun loyaltyDao(): LoyaltyDao
+    abstract fun smartRoomDao(): SmartRoomDao
 
     companion object {
         @Volatile
@@ -73,13 +77,62 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS loyalty_vouchers (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        guestId TEXT NOT NULL,
+                        guestName TEXT NOT NULL,
+                        rewardId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        voucherCode TEXT NOT NULL,
+                        pointsSpent INTEGER NOT NULL,
+                        monetaryValueInr REAL NOT NULL,
+                        status TEXT NOT NULL,
+                        redeemedAt INTEGER NOT NULL,
+                        expiresDate TEXT NOT NULL,
+                        usedAt INTEGER,
+                        notes TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS smart_room_controls (
+                        roomNumber TEXT NOT NULL PRIMARY KEY,
+                        targetTempC REAL NOT NULL,
+                        currentTempC REAL NOT NULL,
+                        hvacMode TEXT NOT NULL,
+                        fanSpeed TEXT NOT NULL,
+                        lightingMood TEXT NOT NULL,
+                        lightBrightnessPct INTEGER NOT NULL,
+                        lightWarmthKelvin INTEGER NOT NULL,
+                        blackoutCurtainPct INTEGER NOT NULL,
+                        sheerCurtainPct INTEGER NOT NULL,
+                        doNotDisturb INTEGER NOT NULL,
+                        makeUpRoom INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "ai_hotel_os.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
@@ -282,6 +335,52 @@ object HotelSeedData {
                 AuditLogEntity("a2", "dining.order.create", "Dining", "Room 302 ordered 2× Saffron Risotto (₹2,980)", "Restaurant & KDS", now - 900_000L),
                 AuditLogEntity("a3", "maintenance.update", "Maintenance", "Marked Room 203 HVAC ticket In Progress", "Maintenance", now - 7_200_000L),
                 AuditLogEntity("a4", "housekeeping.inspect", "Housekeeping", "Room 102 passed inspection and cleared for arrival", "Housekeeping", now - 5_400_000L)
+            )
+        )
+
+        db.loyaltyDao().upsertAll(
+            listOf(
+                LoyaltyVoucherEntity(
+                    id = "lv1",
+                    guestId = "g1",
+                    guestName = "Aarav Mehta",
+                    rewardId = "rwd_dining_1k",
+                    title = "₹1,000 Heritage Dining Credit",
+                    category = "Dining",
+                    voucherCode = "HGH-RWD-8A4P2K",
+                    pointsSpent = 1200,
+                    monetaryValueInr = 1000.0,
+                    status = "active",
+                    redeemedAt = now - 86_400_000L * 2,
+                    expiresDate = dayOffsetIso(88),
+                    notes = "Valid for in-room dining or Agashiye Terrace"
+                ),
+                LoyaltyVoucherEntity(
+                    id = "lv2",
+                    guestId = "g2",
+                    guestName = "Meera Nair",
+                    rewardId = "rwd_chai",
+                    title = "Royal Chai & High Tea for Two",
+                    category = "Dining",
+                    voucherCode = "HGH-RWD-5M9Q7T",
+                    pointsSpent = 450,
+                    monetaryValueInr = 750.0,
+                    status = "active",
+                    redeemedAt = now - 86_400_000L,
+                    expiresDate = dayOffsetIso(89),
+                    notes = "Served in the courtyard veranda 16:00–18:30"
+                )
+            )
+        )
+
+        db.smartRoomDao().upsertAll(
+            listOf(
+                SmartRoomControlEntity("101", 22.0, 22.5, "cool", "auto", "relax", 45, 2700, 100, 40, false, false, now - 1_200_000L),
+                SmartRoomControlEntity("201", 21.5, 22.0, "auto", "low", "welcome", 70, 3000, 100, 100, false, false, now - 2_400_000L),
+                SmartRoomControlEntity("202", 23.0, 23.0, "eco", "auto", "reading", 85, 4000, 60, 100, true, false, now - 1_800_000L),
+                SmartRoomControlEntity("301", 22.5, 23.0, "cool", "medium", "bright", 95, 4600, 100, 100, false, true, now - 900_000L),
+                SmartRoomControlEntity("302", 21.0, 21.5, "cool", "auto", "relax", 50, 2600, 0, 50, false, false, now - 600_000L),
+                SmartRoomControlEntity("402", 22.0, 22.0, "auto", "low", "sleep", 15, 2400, 0, 0, true, false, now - 300_000L)
             )
         )
     }

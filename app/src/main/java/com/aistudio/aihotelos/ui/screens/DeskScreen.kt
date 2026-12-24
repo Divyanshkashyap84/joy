@@ -26,9 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Receipt
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
@@ -64,6 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.aihotelos.data.GuestEntity
 import com.aistudio.aihotelos.data.InvoiceEntity
+import com.aistudio.aihotelos.data.LoyaltyRewardItem
+import com.aistudio.aihotelos.data.LoyaltyVoucherEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.ReservationEntity
 import com.aistudio.aihotelos.data.ReservationFilter
@@ -101,6 +105,10 @@ fun DeskScreen(
     onCreateManualInvoice: (String, String, Double, Int, String, Boolean) -> Unit,
     onMarkInvoicePaid: (InvoiceEntity, String) -> Unit,
     onRefundInvoice: (InvoiceEntity) -> Unit,
+    onSettleGuestFolio: ((List<String>, String) -> Unit)? = null,
+    loyaltyVouchers: List<LoyaltyVoucherEntity> = emptyList(),
+    onRedeemLoyaltyVoucher: ((guestId: String, reward: LoyaltyRewardItem) -> Unit)? = null,
+    onMarkLoyaltyVoucherUsed: ((LoyaltyVoucherEntity) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -117,6 +125,9 @@ fun DeskScreen(
     var showGuestSheet by remember { mutableStateOf(false) }
     var editingGuest by remember { mutableStateOf<GuestEntity?>(null) }
     var showInvoiceSheet by remember { mutableStateOf(false) }
+    var showGuestFolioSheet by remember { mutableStateOf(false) }
+    var showLoyaltySheet by remember { mutableStateOf(false) }
+    var loyaltyPreselectedGuest by remember { mutableStateOf<GuestEntity?>(null) }
 
     val tabs = listOf("Reservations", "Guests & CRM", "Billing & GST")
 
@@ -317,6 +328,27 @@ fun DeskScreen(
                                 FilterChip(selected = guestFilter == key, onClick = { guestFilter = key }, label = { Text(label) })
                             }
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val activeVouchersCount = remember(loyaltyVouchers) {
+                            loyaltyVouchers.count { it.status.equals("active", ignoreCase = true) }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                loyaltyPreselectedGuest = null
+                                showLoyaltySheet = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("desk_open_loyalty_rewards_button")
+                        ) {
+                            Icon(Icons.Rounded.CardGiftcard, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (activeVouchersCount > 0) "Loyalty Rewards & Vouchers ($activeVouchersCount active)"
+                                else "Loyalty Rewards & Tier Perks"
+                            )
+                        }
                     }
 
                     if (filteredGuests.isEmpty()) {
@@ -410,6 +442,18 @@ fun DeskScreen(
                             LedgerMiniCard("Collected", formatInr(paidSum), PillTone.EMERALD, Modifier.weight(1f))
                             LedgerMiniCard("Open", formatInr(openSum), PillTone.AMBER, Modifier.weight(1f))
                             LedgerMiniCard("GST Paid", formatInr(gstCollected), PillTone.GOLD, Modifier.weight(1f))
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { showGuestFolioSheet = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("desk_open_guest_folio_button")
+                        ) {
+                            Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Open Guest Folio & Digital Settlement")
                         }
                     }
 
@@ -641,6 +685,31 @@ fun DeskScreen(
                 }
             )
         }
+    }
+
+    if (showGuestFolioSheet) {
+        GuestFolioSheet(
+            propertyConfig = propertyConfig,
+            rooms = rooms,
+            guests = guests,
+            invoices = invoices,
+            reservations = reservations,
+            onMarkInvoicePaid = onMarkInvoicePaid,
+            onSettleFolio = onSettleGuestFolio,
+            onDismiss = { showGuestFolioSheet = false }
+        )
+    }
+
+    if (showLoyaltySheet) {
+        LoyaltyRewardsSheet(
+            propertyConfig = propertyConfig,
+            guests = guests,
+            vouchers = loyaltyVouchers,
+            preselectedGuest = loyaltyPreselectedGuest,
+            onRedeemVoucher = onRedeemLoyaltyVoucher,
+            onMarkVoucherUsed = onMarkLoyaltyVoucherUsed,
+            onDismiss = { showLoyaltySheet = false }
+        )
     }
 }
 

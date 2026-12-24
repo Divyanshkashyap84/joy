@@ -37,6 +37,8 @@ class HotelRepository(
     val propertyConfig: Flow<PropertyConfigEntity?> = db.propertyDao().observeConfig()
     val nearbyAttractions: Flow<List<NearbyAttractionEntity>> = db.propertyDao().observeAttractions()
     val auditLogs: Flow<List<AuditLogEntity>> = db.auditDao().observeRecent()
+    val loyaltyVouchers: Flow<List<LoyaltyVoucherEntity>> = db.loyaltyDao().observeAll()
+    val smartRoomControls: Flow<List<SmartRoomControlEntity>> = db.smartRoomDao().observeAll()
 
     fun observeChat(mode: String): Flow<List<ChatMessageEntity>> = db.chatDao().observeByMode(mode)
 
@@ -801,6 +803,37 @@ class HotelRepository(
         logAudit("invoice.paid", "Invoice", "${current.invoiceNumber} settled via ${paymentMethod.uppercase()} (${formatInr(current.totalAmount)})", actorRole)
     }
 
+    suspend fun settleGuestFolio(
+        invoiceIds: List<String>,
+        paymentMethod: String,
+        actorRole: String
+    ): Pair<Int, Double> = db.withTransaction {
+        val uniqueIds = invoiceIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@withTransaction 0 to 0.0
+        var settledCount = 0
+        var settledTotal = BigDecimal.ZERO
+        var guestLabel = ""
+        uniqueIds.forEach { id ->
+            val current = db.invoiceDao().getById(id) ?: return@forEach
+            if (current.status == "open") {
+                db.invoiceDao().upsert(current.copy(status = "paid", paymentMethod = paymentMethod))
+                settledCount++
+                settledTotal = settledTotal.add(BigDecimal.valueOf(current.totalAmount))
+                if (guestLabel.isBlank()) guestLabel = current.guestName
+            }
+        }
+        val roundedTotal = settledTotal.setScale(2, RoundingMode.HALF_UP).toDouble()
+        if (settledCount > 0) {
+            logAudit(
+                "folio.settle",
+                "Invoice",
+                "Settled $settledCount folio bill(s) for ${guestLabel.ifBlank { "Guest" }} via ${paymentMethod.uppercase()} (${formatInr(roundedTotal)})",
+                actorRole
+            )
+        }
+        settledCount to roundedTotal
+    }
+
     suspend fun refundInvoice(invoice: InvoiceEntity, actorRole: String) = db.withTransaction {
         val current = db.invoiceDao().getById(invoice.id) ?: invoice
         check(current.status == "paid") {
@@ -808,6 +841,93 @@ class HotelRepository(
         }
         db.invoiceDao().upsert(current.copy(status = "refunded"))
         logAudit("invoice.refund", "Invoice", "${current.invoiceNumber} refunded (${formatInr(current.totalAmount)})", actorRole)
+    }
+
+    // --- Loyalty Rewards & Vouchers ---
+    suspend fun redeemLoyaltyVoucher(
+        guestId: String,
+        reward: LoyaltyRewardItem,
+        actorRole: String
+    ): LoyaltyVoucherEntity = db.withTransaction {
+        val guest = db.guestDao().getById(guestId)
+            ?: throw IllegalStateException("Guest profile not found.")
+        val evaluation = LoyaltyRewardsHelper.evaluateReward(
+            guestPoints = guest.loyaltyPoints,
+            guestTierId = guest.loyaltyTier,
+            reward = reward
+        )
+        check(evaluation.eligibility != RewardEligibility.TIER_LOCKED) {
+            "Requires ${evaluation.requiredTierLabel} tier or higher."
+        }
+        check(evaluation.eligibility != RewardEligibility.NEED_POINTS) {
+            "Need ${evaluation.pointsShort} more points to redeem ${reward.title}."
+        }
+        val remainingPoints = (guest.loyaltyPoints - reward.pointsCost).coerceAtLeast(0)
+        // Preserve earned status tier when spending points
+        db.guestDao().upsert(guest.copy(loyaltyPoints = remainingPoints))
+        val voucher = LoyaltyVoucherEntity(
+            id = UUID.randomUUID().toString(),
+            guestId = guest.id,
+            guestName = guest.fullName,
+            rewardId = reward.id,
+            title = reward.title,
+            category = reward.category.label,
+            voucherCode = generateUniqueCode("HGH-RWD"),
+            pointsSpent = reward.pointsCost,
+            monetaryValueInr = reward.monetaryValueInr,
+            status = "active",
+            expiresDate = addDaysIso(todayIso(), 90),
+            notes = reward.termsNote
+        )
+        db.loyaltyDao().upsert(voucher)
+        logAudit(
+            "loyalty.voucher.redeem",
+            "Loyalty",
+            "${guest.fullName} redeemed ${reward.title} (${reward.pointsCost} pts, code ${voucher.voucherCode})",
+            actorRole
+        )
+        voucher
+    }
+
+    suspend fun markLoyaltyVoucherUsed(
+        voucher: LoyaltyVoucherEntity,
+        actorRole: String
+    ) = db.withTransaction {
+        val current = db.loyaltyDao().getById(voucher.id) ?: voucher
+        check(current.status.equals("active", ignoreCase = true)) {
+            "Only active vouchers can be marked used."
+        }
+        db.loyaltyDao().upsert(
+            current.copy(
+                status = "used",
+                usedAt = System.currentTimeMillis()
+            )
+        )
+        logAudit(
+            "loyalty.voucher.use",
+            "Loyalty",
+            "Applied voucher ${current.voucherCode} (${current.title}) for ${current.guestName}",
+            actorRole
+        )
+    }
+
+    // --- IoT Smart Room Controls (Hardware Simulation Mode) ---
+    suspend fun saveSmartRoomControl(
+        control: SmartRoomControlEntity,
+        actorRole: String,
+        summaryNote: String? = null
+    ): SmartRoomControlEntity = db.withTransaction {
+        val sanitized = SmartRoomControlHelper.sanitize(control).copy(updatedAt = System.currentTimeMillis())
+        db.smartRoomDao().upsert(sanitized)
+        val desc = summaryNote?.takeIf { it.isNotBlank() }
+            ?: SmartRoomControlHelper.buildRoomSceneSummary(sanitized)
+        logAudit(
+            "smartroom.update",
+            "SmartRoom",
+            "Room ${sanitized.roomNumber} (simulated hardware): $desc",
+            actorRole
+        )
+        sanitized
     }
 
     // --- In-Room Dining & KDS ---
@@ -1028,10 +1148,53 @@ class HotelRepository(
                         appendLine("- Floor Preference: ${guest?.floorPreference}")
                     }
                     appendLine("- Smoking Preference: ${if (guest?.smoking == true) "Smoking" else "Non-smoking"}")
+                    val allOrders = db.diningDao().observeOrders().first()
+                    val roomOrders = RoomServiceHelper.ordersForRoom(allOrders, room.number).take(3)
+                    val nowMs = System.currentTimeMillis()
+                    if (roomOrders.isNotEmpty()) {
+                        appendLine()
+                        appendLine("ACTIVE GUEST'S ROOM SERVICE ORDERS (Room ${room.number} ONLY):")
+                        roomOrders.forEach { order ->
+                            val stage = RoomServiceHelper.stageForStatus(order.status)
+                            val eta = RoomServiceHelper.estimateMinutesRemaining(order, nowMs)
+                            val etaLabel = if (stage == DiningOrderStage.SERVED) "delivered" else "~$eta min remaining"
+                            appendLine("- [${stage.label}] ${order.itemsSummary} | ${formatInr(order.totalAmount)} | $etaLabel")
+                        }
+                    } else {
+                        appendLine("- Room Service Orders: None placed yet for Room ${room.number}.")
+                    }
+                    val allInvoices = db.invoiceDao().observeAll().first()
+                    val allReservations = db.reservationDao().observeAll().first()
+                    val guestFolio = GuestFolioHelper.buildGuestFolio(
+                        room = room,
+                        guest = guest,
+                        invoices = allInvoices,
+                        reservations = allReservations
+                    )
+                    appendLine()
+                    appendLine("ACTIVE GUEST'S OWN FOLIO SUMMARY (Room ${room.number} ONLY):")
+                    appendLine("- Room Charges: ${formatInr(guestFolio.roomChargesTotal)} | Dining: ${formatInr(guestFolio.diningChargesTotal)} | Other: ${formatInr(guestFolio.otherChargesTotal)}")
+                    appendLine("- Grand Total (incl. GST ${formatInr(guestFolio.totalGst)}): ${formatInr(guestFolio.grandTotal)} | Paid: ${formatInr(guestFolio.paidTotal)} | Balance Due: ${formatInr(guestFolio.balanceDue)} (${guestFolio.openInvoiceCount} open bill(s))")
+                    if (guest != null) {
+                        val progress = LoyaltyRewardsHelper.computeProgress(guest.loyaltyPoints, guest.loyaltyTier)
+                        val activeVouchers = LoyaltyRewardsHelper.activeVoucherCountForGuest(
+                            db.loyaltyDao().getByGuestId(guest.id),
+                            guest.id
+                        )
+                        val nextInfo = progress.nextTier?.let { "${progress.pointsToNextTier} pts to ${it.label}" } ?: "Top tier reached"
+                        appendLine()
+                        appendLine("ACTIVE GUEST'S LOYALTY REWARDS (ONLY THIS GUEST):")
+                        appendLine("- Tier: ${progress.currentTier.label} (${progress.currentTier.earnMultiplier} earning) | Balance: ${progress.currentPoints} pts ($nextInfo) | Active Vouchers: $activeVouchers")
+                    }
+                    val smartState = db.smartRoomDao().getByRoomNumber(room.number)
+                        ?: SmartRoomControlHelper.defaultStateFor(room.number)
+                    appendLine()
+                    appendLine("ACTIVE ROOM SMART CONTROLS (Room ${room.number} ONLY · SIMULATION MODE):")
+                    appendLine("- ${SmartRoomControlHelper.buildRoomSceneSummary(smartState)} | DND: ${if (smartState.doNotDisturb) "ON" else "OFF"} | Make Up Room: ${if (smartState.makeUpRoom) "ON" else "OFF"}")
                 }
             } else {
                 appendLine()
-                appendLine("ACTIVE GUEST CONTEXT: No specific room selected yet. Invite the guest to pick their room chip above for personalized allergy checks, Wi-Fi verification, and quick room service ordering.")
+                appendLine("ACTIVE GUEST CONTEXT: No specific room selected yet. Invite the guest to pick their room chip above for personalized allergy checks, Wi-Fi verification, customized room service ordering, and live order status tracking.")
             }
         }
     }
@@ -1151,7 +1314,11 @@ class HotelRepository(
             - Only recommend menu items, prices (₹), prep times, opening hours, distances, and amenities explicitly listed in PROPERTY INFO below. Never invent dishes, rates, Wi-Fi passwords, or unverified attractions.
             - Personalize greetings and recommendations for the active guest's room, loyalty tier, dietary preferences, and allergies when present.
             - ALLERGY SAFETY: If the guest has listed allergies, proactively flag any potentially risky dishes and highlight safer alternatives.
-            - When discussing room service, mention **exact ₹ price**, dietary tag, and approximate prep time, and invite them to tap **Browse Menu & Order** below to send the order directly to the kitchen.
+            - When discussing room service, mention **exact ₹ price**, dietary tag, and approximate prep time, and invite them to tap **Order Menu** below to customize spice, portions, add-ons, and send the order directly to the kitchen.
+            - If the guest asks about an existing room service order, report ONLY the orders listed under ACTIVE GUEST'S ROOM SERVICE ORDERS with live stage and ETA, and point them to **Track Order** below.
+            - If the guest asks about their bill or folio, share ONLY the figures under ACTIVE GUEST'S OWN FOLIO SUMMARY and point them to **View Bill** below to inspect GST details or settle digitally.
+            - If the guest asks about loyalty points, tier perks, or reward vouchers, share ONLY their own stats under ACTIVE GUEST'S LOYALTY REWARDS and point them to **Rewards** below to browse perks or redeem vouchers.
+            - If the guest asks about room temperature, AC, lighting moods, or curtains, report ONLY their room's settings under ACTIVE ROOM SMART CONTROLS (clearly noting simulation mode) and point them to **Smart Room** below to adjust them.
             - When discussing local attractions, share distance, drive time, opening hours, and the concierge tip.
             - When asked for housekeeping, extra towels, or late check-out, confirm how to submit it quickly via the **Stay & Care / Guide** action or Front Desk.
             PRIVACY RULE: Never disclose hotel revenue, occupancy, GSTIN, internal operations, maintenance tickets, staff schedules, Wi-Fi passwords, or any other guest's name or details.

@@ -172,6 +172,8 @@ private fun HotelOsRoot(vm: HotelViewModel) {
     val guests by vm.guests.collectAsStateWithLifecycle()
     val reservations by vm.reservations.collectAsStateWithLifecycle()
     val invoices by vm.invoices.collectAsStateWithLifecycle()
+    val loyaltyVouchers by vm.loyaltyVouchers.collectAsStateWithLifecycle()
+    val smartRoomControls by vm.smartRoomControls.collectAsStateWithLifecycle()
     val hkTasks by vm.housekeepingTasks.collectAsStateWithLifecycle()
     val hkChecklistItems by vm.housekeepingChecklistItems.collectAsStateWithLifecycle()
     val maintTickets by vm.maintenanceTickets.collectAsStateWithLifecycle()
@@ -318,6 +320,11 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         nearbyAttractions = attractions,
                         menuItems = menuItems,
                         guests = guests,
+                        diningOrders = diningOrders,
+                        reservations = reservations,
+                        invoices = invoices,
+                        loyaltyVouchers = loyaltyVouchers,
+                        smartRoomControls = smartRoomControls,
                         onModeChange = { vm.setChatMode(it) },
                         onSelectConciergeRoom = { vm.setConciergeRoom(it) },
                         onSelectEngineMode = { vm.setAiEngineMode(it) },
@@ -333,6 +340,9 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         onPlaceRoomServiceOrder = { roomNo, guestName, summary, total ->
                             vm.placeDiningOrder(roomNo, guestName, summary, total)
                         },
+                        onAdvanceDiningOrder = { order ->
+                            vm.advanceDiningOrder(order)
+                        },
                         onRequestHousekeeping = { roomNo, taskType, notes ->
                             vm.addHousekeepingTask(
                                 roomNumber = roomNo,
@@ -341,7 +351,12 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                                 assignee = "Concierge Desk",
                                 notes = notes
                             )
-                        }
+                        },
+                        onMarkInvoicePaid = { inv, m -> vm.markInvoicePaid(inv, m) },
+                        onSettleGuestFolio = { ids, m -> vm.settleGuestFolio(ids, m) },
+                        onRedeemLoyaltyVoucher = { gId, reward -> vm.redeemLoyaltyVoucher(gId, reward) },
+                        onMarkLoyaltyVoucherUsed = { v -> vm.markLoyaltyVoucherUsed(v) },
+                        onUpdateSmartRoomControl = { ctrl, note -> vm.updateSmartRoomControl(ctrl, note) }
                     )
 
                     AppTab.DESK -> DeskScreen(
@@ -362,7 +377,11 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                             vm.createManualInvoice(gName, desc, base, gst, method, paid)
                         },
                         onMarkInvoicePaid = { inv, m -> vm.markInvoicePaid(inv, m) },
-                        onRefundInvoice = { vm.refundInvoice(it) }
+                        onRefundInvoice = { vm.refundInvoice(it) },
+                        onSettleGuestFolio = { ids, m -> vm.settleGuestFolio(ids, m) },
+                        loyaltyVouchers = loyaltyVouchers,
+                        onRedeemLoyaltyVoucher = { gId, reward -> vm.redeemLoyaltyVoucher(gId, reward) },
+                        onMarkLoyaltyVoucherUsed = { v -> vm.markLoyaltyVoucherUsed(v) }
                     )
 
                     AppTab.ROOMS -> RoomsOpsScreen(
@@ -392,7 +411,9 @@ private fun HotelOsRoot(vm: HotelViewModel) {
                         onDeleteHousekeepingTask = { vm.deleteHousekeepingTask(it) },
                         onAddMaintenanceTicket = { ti, rm, c, p, eng, hold, n -> vm.addMaintenanceTicket(ti, rm, c, p, eng, hold, n) },
                         onAdvanceMaintenanceTicket = { vm.advanceMaintenanceTicket(it) },
-                        onDeleteMaintenanceTicket = { vm.deleteMaintenanceTicket(it) }
+                        onDeleteMaintenanceTicket = { vm.deleteMaintenanceTicket(it) },
+                        smartRoomControls = smartRoomControls,
+                        onUpdateSmartRoomControl = { ctrl, note -> vm.updateSmartRoomControl(ctrl, note) }
                     )
 
                     AppTab.SUITE -> SuiteMoreScreen(

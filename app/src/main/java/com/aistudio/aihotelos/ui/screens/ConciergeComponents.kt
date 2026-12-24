@@ -26,17 +26,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.RoomService
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.DeliveryDining
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
@@ -75,12 +79,16 @@ import com.aistudio.aihotelos.data.AiEngineMode
 import com.aistudio.aihotelos.data.ConciergeAssistantHelper
 import com.aistudio.aihotelos.data.ConciergeGuideTab
 import com.aistudio.aihotelos.data.ConciergeTopic
+import com.aistudio.aihotelos.data.DiningOrderEntity
+import com.aistudio.aihotelos.data.DiningOrderStage
 import com.aistudio.aihotelos.data.GuestEntity
 import com.aistudio.aihotelos.data.MenuItemEntity
 import com.aistudio.aihotelos.data.MenuItemEvaluation
 import com.aistudio.aihotelos.data.NearbyAttractionEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
+import com.aistudio.aihotelos.data.RoomServiceHelper
+import com.aistudio.aihotelos.data.RoomServiceTab
 import com.aistudio.aihotelos.ui.components.PillTone
 import com.aistudio.aihotelos.ui.components.StatusPill
 import com.aistudio.aihotelos.util.calculateDiningGst
@@ -183,10 +191,86 @@ fun ConciergeEngineStrip(
 }
 
 @Composable
+fun ConciergeActiveOrderBanner(
+    activeOrder: DiningOrderEntity,
+    extraActiveCount: Int,
+    onTrackClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val stage = RoomServiceHelper.stageForStatus(activeOrder.status)
+    val etaMin = RoomServiceHelper.estimateMinutesRemaining(activeOrder, System.currentTimeMillis())
+    val tone = when (stage) {
+        DiningOrderStage.NEW -> PillTone.AMBER
+        DiningOrderStage.PREPARING -> PillTone.GOLD
+        DiningOrderStage.READY -> PillTone.EMERALD
+        DiningOrderStage.SERVED -> PillTone.NEUTRAL
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("concierge_active_order_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeliveryDining,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Rm ${activeOrder.roomNumber}" + if (extraActiveCount > 0) " (+$extraActiveCount more)" else "",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    StatusPill(stage.label, tone)
+                }
+                Text(
+                    text = "${activeOrder.itemsSummary} · ~$etaMin min",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onTrackClick,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("concierge_banner_track_button")
+            ) {
+                Text(stringResource(R.string.concierge_track_order))
+            }
+        }
+    }
+}
+
+@Composable
 fun ConciergeTopicStrip(
     selectedTopic: ConciergeTopic,
+    activeOrderCount: Int = 0,
+    folioBalanceDue: Double = 0.0,
+    loyaltyPoints: Int? = null,
+    smartTempLabel: String? = null,
     onSelectTopic: (ConciergeTopic) -> Unit,
     onOpenGuide: (ConciergeGuideTab) -> Unit,
+    onOpenRoomService: ((RoomServiceTab) -> Unit)? = null,
+    onOpenFolio: (() -> Unit)? = null,
+    onOpenRewards: (() -> Unit)? = null,
+    onOpenSmartRoom: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -221,7 +305,10 @@ fun ConciergeTopicStrip(
             )
         }
         OutlinedButton(
-            onClick = { onOpenGuide(ConciergeGuideTab.ROOM_SERVICE) },
+            onClick = {
+                if (onOpenRoomService != null) onOpenRoomService(RoomServiceTab.MENU)
+                else onOpenGuide(ConciergeGuideTab.ROOM_SERVICE)
+            },
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             modifier = Modifier
                 .heightIn(min = 48.dp)
@@ -231,6 +318,73 @@ fun ConciergeTopicStrip(
             Spacer(modifier = Modifier.width(6.dp))
             Text(stringResource(R.string.concierge_browse_menu))
         }
+        if (onOpenRoomService != null && activeOrderCount > 0) {
+            OutlinedButton(
+                onClick = { onOpenRoomService(RoomServiceTab.ORDERS) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("concierge_quick_track_chip")
+            ) {
+                Icon(Icons.Rounded.DeliveryDining, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("${stringResource(R.string.concierge_track_order)} ($activeOrderCount)")
+            }
+        }
+        if (onOpenFolio != null) {
+            OutlinedButton(
+                onClick = onOpenFolio,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("concierge_quick_folio_chip")
+            ) {
+                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                val label = if (folioBalanceDue > 0.0) {
+                    "Bill · ${formatInr(folioBalanceDue)}"
+                } else {
+                    stringResource(R.string.concierge_view_bill)
+                }
+                Text(label)
+            }
+        }
+        if (onOpenRewards != null) {
+            OutlinedButton(
+                onClick = onOpenRewards,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("concierge_quick_rewards_chip")
+            ) {
+                Icon(Icons.Rounded.CardGiftcard, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                val label = if (loyaltyPoints != null && loyaltyPoints > 0) {
+                    "Rewards · $loyaltyPoints pts"
+                } else {
+                    stringResource(R.string.concierge_view_rewards)
+                }
+                Text(label)
+            }
+        }
+        if (onOpenSmartRoom != null) {
+            OutlinedButton(
+                onClick = onOpenSmartRoom,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("concierge_quick_smart_room_chip")
+            ) {
+                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                val label = if (!smartTempLabel.isNullOrBlank()) {
+                    "Room · $smartTempLabel"
+                } else {
+                    stringResource(R.string.concierge_smart_room)
+                }
+                Text(label)
+            }
+        }
     }
 }
 
@@ -238,6 +392,7 @@ fun ConciergeTopicStrip(
 fun ConciergeContextualActions(
     topic: ConciergeTopic,
     onOpenGuide: (ConciergeGuideTab) -> Unit,
+    onOpenRoomService: ((RoomServiceTab) -> Unit)? = null,
     onQuickAsk: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -252,9 +407,20 @@ fun ConciergeContextualActions(
                 ActionFollowUpChip(
                     label = stringResource(R.string.concierge_browse_menu),
                     icon = Icons.Rounded.Restaurant,
-                    onClick = { onOpenGuide(ConciergeGuideTab.ROOM_SERVICE) },
+                    onClick = {
+                        if (onOpenRoomService != null) onOpenRoomService(RoomServiceTab.MENU)
+                        else onOpenGuide(ConciergeGuideTab.ROOM_SERVICE)
+                    },
                     testTag = "concierge_followup_menu"
                 )
+                if (onOpenRoomService != null) {
+                    ActionFollowUpChip(
+                        label = stringResource(R.string.concierge_track_order),
+                        icon = Icons.Rounded.DeliveryDining,
+                        onClick = { onOpenRoomService(RoomServiceTab.ORDERS) },
+                        testTag = "concierge_followup_track_order"
+                    )
+                }
                 ActionFollowUpChip(
                     label = "Pair Beverage",
                     icon = Icons.Rounded.AutoAwesome,

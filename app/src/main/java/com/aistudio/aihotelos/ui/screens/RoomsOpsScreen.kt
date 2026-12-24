@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +72,7 @@ import com.aistudio.aihotelos.data.HousekeepingViewMode
 import com.aistudio.aihotelos.data.MaintenanceTicketEntity
 import com.aistudio.aihotelos.data.PropertyConfigEntity
 import com.aistudio.aihotelos.data.RoomEntity
+import com.aistudio.aihotelos.data.SmartRoomControlEntity
 import com.aistudio.aihotelos.ui.components.EmptyStateCard
 import com.aistudio.aihotelos.ui.components.RoomInventoryBar
 import com.aistudio.aihotelos.ui.components.StatusPill
@@ -104,6 +106,8 @@ fun RoomsOpsScreen(
     onAddMaintenanceTicket: (String, String, String, String, String, Boolean, String) -> Unit,
     onAdvanceMaintenanceTicket: (MaintenanceTicketEntity) -> Unit,
     onDeleteMaintenanceTicket: (MaintenanceTicketEntity) -> Unit,
+    smartRoomControls: List<SmartRoomControlEntity> = emptyList(),
+    onUpdateSmartRoomControl: ((SmartRoomControlEntity, String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val today = remember { todayIso() }
@@ -118,6 +122,8 @@ fun RoomsOpsScreen(
 
     // Track by ID so sheets always reflect live Room DB state
     var qrRoomId by remember { mutableStateOf<String?>(null) }
+    var showSmartRoomSheet by remember { mutableStateOf(false) }
+    var smartRoomPreselect by remember { mutableStateOf<RoomEntity?>(null) }
     var selectedHkTaskId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteTask by remember { mutableStateOf<HousekeepingTaskEntity?>(null) }
     var showTaskSheet by remember { mutableStateOf(false) }
@@ -234,6 +240,21 @@ fun RoomsOpsScreen(
                                 maintenance = rooms.count { it.status == "maintenance" },
                                 modifier = Modifier.padding(12.dp)
                             )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                smartRoomPreselect = rooms.firstOrNull { it.status == "occupied" } ?: rooms.firstOrNull()
+                                showSmartRoomSheet = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("rooms_open_smart_controls_button")
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Smart Room Controls · Climate, Lights & Curtains")
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
@@ -712,5 +733,15 @@ fun RoomsOpsScreen(
                 }
             )
         }
+    }
+
+    if (showSmartRoomSheet) {
+        SmartRoomControlSheet(
+            rooms = rooms,
+            controls = smartRoomControls,
+            preselectedRoom = smartRoomPreselect,
+            onUpdateControl = { ctrl, note -> onUpdateSmartRoomControl?.invoke(ctrl, note) },
+            onDismiss = { showSmartRoomSheet = false }
+        )
     }
 }

@@ -26,6 +26,8 @@ import com.aistudio.aihotelos.data.HousekeepingShift
 import com.aistudio.aihotelos.data.HousekeepingTaskEntity
 import com.aistudio.aihotelos.data.InventoryProtectionConfig
 import com.aistudio.aihotelos.data.LocalOpsActionProposal
+import com.aistudio.aihotelos.data.LoyaltyRewardItem
+import com.aistudio.aihotelos.data.LoyaltyVoucherEntity
 import com.aistudio.aihotelos.data.PendingLocalOpsProposal
 import com.aistudio.aihotelos.data.InvoiceEntity
 import com.aistudio.aihotelos.data.MaintenanceTicketEntity
@@ -40,6 +42,7 @@ import com.aistudio.aihotelos.data.ReservationTracker
 import com.aistudio.aihotelos.data.RevenueRecommendationEntity
 import com.aistudio.aihotelos.data.RoomEntity
 import com.aistudio.aihotelos.data.ScannedGuestDraft
+import com.aistudio.aihotelos.data.SmartRoomControlEntity
 import com.aistudio.aihotelos.data.StaffRole
 import com.aistudio.aihotelos.data.ThemeMode
 import com.aistudio.aihotelos.data.WhatsAppAuthorizedContact
@@ -141,6 +144,12 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val invoices: StateFlow<List<InvoiceEntity>> = repo.invoices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val loyaltyVouchers: StateFlow<List<LoyaltyVoucherEntity>> = repo.loyaltyVouchers
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val smartRoomControls: StateFlow<List<SmartRoomControlEntity>> = repo.smartRoomControls
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val housekeepingTasks: StateFlow<List<HousekeepingTaskEntity>> = repo.housekeepingTasks
@@ -625,10 +634,39 @@ class HotelViewModel(application: Application) : AndroidViewModel(application) {
         _toast.tryEmit("${invoice.invoiceNumber} marked paid via ${method.uppercase()}")
     }
 
+    fun settleGuestFolio(invoiceIds: List<String>, method: String) = guardWrite(billingCreateRoles) { role ->
+        val (count, total) = repo.settleGuestFolio(invoiceIds, method, role)
+        if (count > 0) {
+            _toast.tryEmit("Settled $count bill(s) · ${formatInr(total)} via ${method.replace('_', ' ').uppercase()}")
+        } else {
+            _toast.tryEmit("No open bills remained to settle")
+        }
+    }
+
     fun refundInvoice(invoice: InvoiceEntity) = guardWrite(financeRoles) { role ->
         repo.refundInvoice(invoice, role)
         _toast.tryEmit("${invoice.invoiceNumber} refunded")
     }
+
+    // --- Loyalty Rewards & Vouchers ---
+    fun redeemLoyaltyVoucher(guestId: String, reward: LoyaltyRewardItem) = guardWrite(frontDeskRoles) { role ->
+        val voucher = repo.redeemLoyaltyVoucher(guestId, reward, role)
+        _toast.tryEmit("Voucher issued: ${voucher.voucherCode} (${reward.title})")
+    }
+
+    fun markLoyaltyVoucherUsed(voucher: LoyaltyVoucherEntity) = guardWrite(frontDeskRoles) { role ->
+        repo.markLoyaltyVoucherUsed(voucher, role)
+        _toast.tryEmit("Marked ${voucher.voucherCode} as redeemed")
+    }
+
+    // --- IoT Smart Room Controls ---
+    fun updateSmartRoomControl(control: SmartRoomControlEntity, summaryNote: String? = null) =
+        guardWrite(roomOpsRoles) { role ->
+            val saved = repo.saveSmartRoomControl(control, role, summaryNote)
+            if (summaryNote != null) {
+                _toast.tryEmit("Room ${saved.roomNumber}: $summaryNote")
+            }
+        }
 
     // --- Dining & KDS ---
     fun placeDiningOrder(roomNumber: String, guestName: String, summary: String, total: Double) = guardWrite(diningRoles) { role ->

@@ -80,13 +80,23 @@ import com.aistudio.aihotelos.data.ChatMessageEntity
 import com.aistudio.aihotelos.data.ConciergeAssistantHelper
 import com.aistudio.aihotelos.data.ConciergeGuideTab
 import com.aistudio.aihotelos.data.ConciergeTopic
+import com.aistudio.aihotelos.data.DiningOrderEntity
 import com.aistudio.aihotelos.data.GemmaLoadState
 import com.aistudio.aihotelos.data.GuestEntity
+import com.aistudio.aihotelos.data.GuestFolioHelper
+import com.aistudio.aihotelos.data.InvoiceEntity
+import com.aistudio.aihotelos.data.LoyaltyRewardItem
+import com.aistudio.aihotelos.data.LoyaltyVoucherEntity
 import com.aistudio.aihotelos.data.MenuItemEntity
 import com.aistudio.aihotelos.data.NearbyAttractionEntity
 import com.aistudio.aihotelos.data.PendingLocalOpsProposal
 import com.aistudio.aihotelos.data.PropertyConfigEntity
+import com.aistudio.aihotelos.data.ReservationEntity
 import com.aistudio.aihotelos.data.RoomEntity
+import com.aistudio.aihotelos.data.RoomServiceHelper
+import com.aistudio.aihotelos.data.RoomServiceTab
+import com.aistudio.aihotelos.data.SmartRoomControlEntity
+import com.aistudio.aihotelos.data.SmartRoomControlHelper
 import com.aistudio.aihotelos.ui.AiTaskState
 import com.aistudio.aihotelos.ui.components.PillTone
 import com.aistudio.aihotelos.ui.components.StatusPill
@@ -119,8 +129,19 @@ fun AiManagerScreen(
     nearbyAttractions: List<NearbyAttractionEntity> = emptyList(),
     menuItems: List<MenuItemEntity> = emptyList(),
     guests: List<GuestEntity> = emptyList(),
+    diningOrders: List<DiningOrderEntity> = emptyList(),
+    reservations: List<ReservationEntity> = emptyList(),
+    invoices: List<InvoiceEntity> = emptyList(),
+    loyaltyVouchers: List<LoyaltyVoucherEntity> = emptyList(),
+    smartRoomControls: List<SmartRoomControlEntity> = emptyList(),
     onPlaceRoomServiceOrder: ((roomNumber: String, guestName: String, summary: String, totalAmount: Double) -> Unit)? = null,
-    onRequestHousekeeping: ((roomNumber: String, taskType: String, notes: String) -> Unit)? = null
+    onAdvanceDiningOrder: ((DiningOrderEntity) -> Unit)? = null,
+    onRequestHousekeeping: ((roomNumber: String, taskType: String, notes: String) -> Unit)? = null,
+    onMarkInvoicePaid: ((InvoiceEntity, String) -> Unit)? = null,
+    onSettleGuestFolio: ((List<String>, String) -> Unit)? = null,
+    onRedeemLoyaltyVoucher: ((guestId: String, reward: LoyaltyRewardItem) -> Unit)? = null,
+    onMarkLoyaltyVoucherUsed: ((LoyaltyVoucherEntity) -> Unit)? = null,
+    onUpdateSmartRoomControl: ((SmartRoomControlEntity, String?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -128,6 +149,10 @@ fun AiManagerScreen(
     var showGemmaSetup by remember { mutableStateOf(false) }
     var selectedConciergeTopic by remember { mutableStateOf(ConciergeTopic.ALL) }
     var activeGuideTab by remember { mutableStateOf<ConciergeGuideTab?>(null) }
+    var activeRoomServiceTab by remember { mutableStateOf<RoomServiceTab?>(null) }
+    var showGuestFolioSheet by remember { mutableStateOf(false) }
+    var showLoyaltySheet by remember { mutableStateOf(false) }
+    var showSmartRoomSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val busy = chatState is AiTaskState.Loading || chatState is AiTaskState.Streaming
 
@@ -135,6 +160,28 @@ fun AiManagerScreen(
     val occupiedCount = rooms.count { it.status == "occupied" }
     val (activeConciergeRoom, activeConciergeGuest) = remember(conciergeRoomNumber, rooms, guests) {
         ConciergeAssistantHelper.resolveActiveGuest(conciergeRoomNumber, rooms, guests)
+    }
+    val activeRoomOrders = remember(diningOrders, conciergeRoomNumber) {
+        RoomServiceHelper.activeOrdersForRoom(diningOrders, conciergeRoomNumber)
+    }
+    val activeFolioBalance = remember(activeConciergeRoom, activeConciergeGuest, invoices, reservations) {
+        if (activeConciergeRoom != null) {
+            GuestFolioHelper.buildGuestFolio(
+                room = activeConciergeRoom,
+                guest = activeConciergeGuest,
+                invoices = invoices,
+                reservations = reservations
+            ).balanceDue
+        } else {
+            0.0
+        }
+    }
+    val activeSmartTempLabel = remember(activeConciergeRoom, smartRoomControls) {
+        activeConciergeRoom?.let { rm ->
+            val ctrl = smartRoomControls.firstOrNull { it.roomNumber == rm.number }
+                ?: SmartRoomControlHelper.defaultStateFor(rm.number)
+            if (ctrl.hvacMode == "off") "AC Off" else SmartRoomControlHelper.formatTempC(ctrl.targetTempC)
+        }
     }
 
     val managerPrompts = remember {
@@ -305,11 +352,30 @@ fun AiManagerScreen(
                             }
                         }
                     }
+                    if (activeRoomOrders.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        ConciergeActiveOrderBanner(
+                            activeOrder = activeRoomOrders.first(),
+                            extraActiveCount = (activeRoomOrders.size - 1).coerceAtLeast(0),
+                            onTrackClick = { activeRoomServiceTab = RoomServiceTab.ORDERS }
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     ConciergeTopicStrip(
                         selectedTopic = selectedConciergeTopic,
+                        activeOrderCount = activeRoomOrders.size,
+                        folioBalanceDue = activeFolioBalance,
+                        loyaltyPoints = activeConciergeGuest?.loyaltyPoints,
+                        smartTempLabel = activeSmartTempLabel,
                         onSelectTopic = { selectedConciergeTopic = it },
-                        onOpenGuide = { tab -> activeGuideTab = tab }
+                        onOpenGuide = { tab ->
+                            if (tab == ConciergeGuideTab.ROOM_SERVICE) activeRoomServiceTab = RoomServiceTab.MENU
+                            else activeGuideTab = tab
+                        },
+                        onOpenRoomService = { tab -> activeRoomServiceTab = tab },
+                        onOpenFolio = { showGuestFolioSheet = true },
+                        onOpenRewards = { showLoyaltySheet = true },
+                        onOpenSmartRoom = { showSmartRoomSheet = true }
                     )
                 }
             }
@@ -410,7 +476,11 @@ fun AiManagerScreen(
                     if (detectedTopic != null && !busy) {
                         ConciergeContextualActions(
                             topic = detectedTopic,
-                            onOpenGuide = { tab -> activeGuideTab = tab },
+                            onOpenGuide = { tab ->
+                                if (tab == ConciergeGuideTab.ROOM_SERVICE) activeRoomServiceTab = RoomServiceTab.MENU
+                                else activeGuideTab = tab
+                            },
+                            onOpenRoomService = { tab -> activeRoomServiceTab = tab },
                             onQuickAsk = onSendMessage
                         )
                     }
@@ -637,6 +707,58 @@ fun AiManagerScreen(
             onPlaceRoomServiceOrder = onPlaceRoomServiceOrder,
             onRequestHousekeeping = onRequestHousekeeping,
             onDismiss = { activeGuideTab = null }
+        )
+    }
+
+    activeRoomServiceTab?.let { rsTab ->
+        RoomServiceSheet(
+            initialTab = rsTab,
+            menuItems = menuItems,
+            diningOrders = diningOrders,
+            rooms = rooms,
+            activeRoom = activeConciergeRoom,
+            activeGuest = activeConciergeGuest,
+            onAskConcierge = onSendMessage,
+            onPlaceOrder = onPlaceRoomServiceOrder,
+            onAdvanceOrder = onAdvanceDiningOrder,
+            onDismiss = { activeRoomServiceTab = null }
+        )
+    }
+
+    if (showGuestFolioSheet) {
+        GuestFolioSheet(
+            propertyConfig = propertyConfig,
+            rooms = rooms,
+            guests = guests,
+            invoices = invoices,
+            reservations = reservations,
+            preselectedRoom = activeConciergeRoom,
+            preselectedGuest = activeConciergeGuest,
+            onMarkInvoicePaid = onMarkInvoicePaid,
+            onSettleFolio = onSettleGuestFolio,
+            onDismiss = { showGuestFolioSheet = false }
+        )
+    }
+
+    if (showLoyaltySheet) {
+        LoyaltyRewardsSheet(
+            propertyConfig = propertyConfig,
+            guests = guests,
+            vouchers = loyaltyVouchers,
+            preselectedGuest = activeConciergeGuest,
+            onRedeemVoucher = onRedeemLoyaltyVoucher,
+            onMarkVoucherUsed = onMarkLoyaltyVoucherUsed,
+            onDismiss = { showLoyaltySheet = false }
+        )
+    }
+
+    if (showSmartRoomSheet) {
+        SmartRoomControlSheet(
+            rooms = rooms,
+            controls = smartRoomControls,
+            preselectedRoom = activeConciergeRoom,
+            onUpdateControl = { ctrl, note -> onUpdateSmartRoomControl?.invoke(ctrl, note) },
+            onDismiss = { showSmartRoomSheet = false }
         )
     }
 }

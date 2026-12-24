@@ -249,3 +249,36 @@ interface AuditDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(logs: List<AuditLogEntity>)
 }
+
+@Dao
+interface LoyaltyDao {
+    @Query("SELECT * FROM loyalty_vouchers ORDER BY redeemedAt DESC")
+    fun observeAll(): Flow<List<LoyaltyVoucherEntity>>
+
+    @Query("SELECT * FROM loyalty_vouchers WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): LoyaltyVoucherEntity?
+
+    @Query("SELECT * FROM loyalty_vouchers WHERE guestId = :guestId ORDER BY redeemedAt DESC")
+    suspend fun getByGuestId(guestId: String): List<LoyaltyVoucherEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(voucher: LoyaltyVoucherEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(vouchers: List<LoyaltyVoucherEntity>)
+}
+
+@Dao
+interface SmartRoomDao {
+    @Query("SELECT * FROM smart_room_controls ORDER BY roomNumber ASC")
+    fun observeAll(): Flow<List<SmartRoomControlEntity>>
+
+    @Query("SELECT * FROM smart_room_controls WHERE roomNumber = :roomNumber LIMIT 1")
+    suspend fun getByRoomNumber(roomNumber: String): SmartRoomControlEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(control: SmartRoomControlEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(controls: List<SmartRoomControlEntity>)
+}

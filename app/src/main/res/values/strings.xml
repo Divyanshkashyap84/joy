@@ -34,6 +34,19 @@
     <string name="concierge_request_care">Request Care</string>
     <string name="concierge_guide_kicker">LIVE ROOM DATA · CONCIERGE</string>
     <string name="concierge_guide_title">Amenities, Gems &amp; Dining</string>
+    <string name="concierge_track_order">Track Order</string>
+    <string name="room_service_kicker">DIGITAL ROOM SERVICE · LIVE KDS</string>
+    <string name="room_service_title">In-Room Dining</string>
+    <string name="concierge_view_bill">View Bill</string>
+    <string name="folio_sheet_kicker">REAL-TIME GUEST FOLIO · GST</string>
+    <string name="folio_sheet_title">Bill &amp; Settlement</string>
+    <string name="concierge_view_rewards">Rewards</string>
+    <string name="loyalty_sheet_kicker">HERITAGE CIRCLE · LOYALTY</string>
+    <string name="loyalty_sheet_title">Rewards &amp; Tiers</string>
+    <string name="concierge_smart_room">Smart Room</string>
+    <string name="smart_room_kicker">IN-ROOM IOT · AUTOMATION</string>
+    <string name="smart_room_title">Smart Room Controls</string>
+    <string name="smart_room_simulation_notice">Hardware Simulation Mode · Settings save locally in Room; no physical room hub connected.</string>
 
     <!-- Desk / Bookings -->
     <string name="action_new_booking">Booking Desk</string>
